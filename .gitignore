@@ -58,3 +58,7 @@ kbo_*_sample.json
 tools/team-icons/out/
 tools/team-icons/probe-out.txt
 tools/team-icons/map.txt
+
+# Graphify local machine paths
+graphify-out/.graphify_python
+graphify-out/.graphify_root
