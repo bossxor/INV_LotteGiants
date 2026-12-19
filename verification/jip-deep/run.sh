@@ -3,7 +3,12 @@ set -euo pipefail
 mode="${1:?control or candidate}"
 apk="${2:?APK}"
 case "$mode" in control) rounds=1;; candidate) rounds=2;; *) exit 2;; esac
-for ((round=1;round<=rounds;round++)); do
+first=1
+if [[ -n "${3:-}" ]]; then
+  [[ "$mode" == candidate && "$3" =~ ^[12]$ ]] || exit 2
+  first="$3"; rounds="$3"
+fi
+for ((round=first;round<=rounds;round++)); do
   export JIP_PASS="$mode-$round"
   log=$(mktemp); rc=0
   bash "$(dirname "$0")/compact.sh" "$apk" >"$log" 2>&1 || rc=$?

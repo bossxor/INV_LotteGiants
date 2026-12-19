@@ -10,10 +10,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - mode: control
-            source: 40a835bfc24a4f7434d518c0bc4ba56b6b9a1af9
           - mode: candidate
-            source: ''
+            pass: '1'
+          - mode: candidate
+            pass: '2'
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -23,7 +23,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ matrix.source || github.sha }}
+          ref: ${{ github.sha }}
           path: product
           persist-credentials: false
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
@@ -66,11 +66,11 @@ jobs:
           profile: pixel_5
           disable-animations: true
           script: |
-            bash fixture/verification/jip-deep/run.sh ${{ matrix.mode }} product/app/build/outputs/apk/debug/app-debug.apk
+            bash fixture/verification/jip-deep/run.sh candidate product/app/build/outputs/apk/debug/app-debug.apk ${{ matrix.pass }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: compact-android-${{ matrix.mode }}
+          name: compact-android-candidate-${{ matrix.pass }}
           path: build/verification-isolated-ui/**/*.xml
           if-no-files-found: ignore
           retention-days: 2

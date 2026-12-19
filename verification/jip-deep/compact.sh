@@ -246,7 +246,18 @@ try:
     for line in launch.splitlines():
         if re.fullmatch(r"(?:Status|LaunchState): [A-Za-z_]+|(?:TotalTime|WaitTime): \d+", line):
             print("Start: " + line, flush=True)
-    wait_xml("01-guide", lambda x: find(x, "점수 먼저 보기") and no_system_permission(x))
+    def portrait_guide(tree):
+        nodes = list(tree.iter("node"))
+        launcher_anr = any(n.get("package") == "android" and
+            "Pixel Launcher" in n.get("text", "") and "respond" in n.get("text", "") for n in nodes)
+        if launcher_anr:
+            close = next((n for n in nodes if n.get("resource-id") == "android:id/aerr_close"), None)
+            if close is not None:
+                print("Dismissing isolated emulator launcher ANR, not an app failure", flush=True)
+                tap(close)
+            return False
+        return tree.get("rotation") == "0" and find(tree, "점수 먼저 보기") and no_system_permission(tree)
+    wait_xml("01-guide", portrait_guide, 55)
     shell("input", "keyevent", "KEYCODE_BACK")
     wait_xml("02-back-dismissed", lambda x: owns_tree(x) and no_system_permission(x) and not find(x, "집관 안내") and selected_node(x, "라이브") is not None)
     require(not permission_granted(), "Back-dismissed guide granted notifications")
