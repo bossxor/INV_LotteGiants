@@ -773,7 +773,7 @@ class GiantsRepository private constructor(context: Context) {
         }
         val day = date.format(DateTimeFormatter.ISO_LOCAL_DATE)
         val naver = api.getGames(fromDate = day, toDate = day)
-            .result?.games.orEmpty()
+            .requireScheduleGames()
             .filter { it.categoryId == "kbo" && it.gameDate == day }
         val reasons = cancelReasonsFor(naver, date)
         return naver.map { it.toMiniGame(kboCancelLabel = reasons[it.matchKey()]) }

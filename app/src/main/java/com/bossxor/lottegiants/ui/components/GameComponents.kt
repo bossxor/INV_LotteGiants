@@ -2,6 +2,8 @@ package com.bossxor.lottegiants.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +34,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -44,6 +49,7 @@ import com.bossxor.lottegiants.ui.BaseOccupied
 import com.bossxor.lottegiants.ui.LotteGold
 import com.bossxor.lottegiants.ui.LotteRed
 import com.bossxor.lottegiants.ui.WinGreen
+import com.bossxor.lottegiants.ui.readableText
 
 /** 팀 엠블럼 — 네이버 CDN이 막히면 KBO NCP 엠블럼으로 넘긴다 */
 @Composable
@@ -188,17 +194,21 @@ fun DiamondView(
     val empty = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.40f)
     val outline = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
     val canvasSize = if (compact) 72.dp else 120.dp
+    val runners = listOfNotNull(
+        "1루".takeIf { on1 }, "2루".takeIf { on2 }, "3루".takeIf { on3 },
+    )
+    val runnerSummary = if (runners.isEmpty()) "주자 없음" else "주자: ${runners.joinToString(", ")}"
     Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         if (inningLabel.isNotBlank()) {
             Text(
                 inningLabel,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,
-                color = LotteGold,
+                color = readableText(LotteGold),
             )
             Spacer(Modifier.height(4.dp))
         }
-        Canvas(modifier = Modifier.size(canvasSize)) {
+        Canvas(modifier = Modifier.size(canvasSize).semantics { contentDescription = runnerSummary }) {
             val cx = size.width / 2f
             val cy = size.height / 2f + 4.dp.toPx()
             val r = size.minDimension * 0.32f
@@ -256,7 +266,16 @@ fun DiamondView(
 
 @Composable
 fun CountDots(label: String, count: Int, max: Int, color: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    val spokenLabel = when (label) {
+        "B" -> "볼"
+        "S" -> "스트라이크"
+        "O" -> "아웃"
+        else -> label
+    }
+    Row(
+        modifier = Modifier.clearAndSetSemantics { contentDescription = "$spokenLabel $count" },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             label,
             style = MaterialTheme.typography.labelMedium,
@@ -292,23 +311,28 @@ fun ScoreBoard(
     focusTeamName: String = "롯데",
 ) {
     val innings = maxOf(lotteScores.size, oppScores.size, 9)
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val teamWidth = (48f * scale).dp
+    val inningWidth = (23f * scale).dp
+    val statWidth = (24f * scale).dp
     Column(
         Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(14.dp))
+            .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("팀", Modifier.width(44.dp), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("팀", Modifier.width(teamWidth), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
             repeat(innings) { i ->
                 Text(
-                    "${i + 1}", Modifier.weight(1f), fontSize = 11.sp,
+                    "${i + 1}", Modifier.width(inningWidth), fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text("R", Modifier.width(24.dp), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-            Text("H", Modifier.width(22.dp), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("E", Modifier.width(20.dp), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("R", Modifier.width(statWidth), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+            Text("H", Modifier.width(statWidth), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("E", Modifier.width(statWidth), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.height(6.dp))
         val rows = if (lotteFirst) {
@@ -324,19 +348,26 @@ fun ScoreBoard(
         }
         rows.forEachIndexed { idx, (data, highlight) ->
             val (name, scores, rhe) = data
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    name, Modifier.width(44.dp), fontSize = 12.sp,
+                    name, Modifier.width(teamWidth), fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                 )
                 repeat(innings) { i ->
-                    Text(scores.getOrNull(i) ?: "-", Modifier.weight(1f), fontSize = 12.sp)
+                    val score = scores.getOrNull(i) ?: "-"
+                    Text(
+                        score,
+                        Modifier.width(inningWidth).clearAndSetSemantics {
+                            contentDescription = "$name ${i + 1}회 ${if (score == "-") "기록 없음" else "${score}점"}"
+                        },
+                        fontSize = 12.sp,
+                    )
                 }
-                Text("${rhe.first}", Modifier.width(24.dp), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text("${rhe.second}", Modifier.width(22.dp), fontSize = 12.sp)
-                Text("${rhe.third}", Modifier.width(20.dp), fontSize = 12.sp)
+                Text("${rhe.first}", Modifier.width(statWidth).clearAndSetSemantics { contentDescription = "$name 득점 ${rhe.first}" }, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text("${rhe.second}", Modifier.width(statWidth).clearAndSetSemantics { contentDescription = "$name 안타 ${rhe.second}" }, fontSize = 12.sp)
+                Text("${rhe.third}", Modifier.width(statWidth).clearAndSetSemantics { contentDescription = "$name 실책 ${rhe.third}" }, fontSize = 12.sp)
             }
             if (idx == 0) Spacer(Modifier.height(4.dp))
         }

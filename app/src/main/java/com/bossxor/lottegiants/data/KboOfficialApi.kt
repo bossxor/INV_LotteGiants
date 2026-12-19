@@ -177,6 +177,8 @@ data class KboOfficialGame(
         .ifBlank { kboCancelReasonById(cancelScId).orEmpty() }
 
     fun isSuspendedGame(): Boolean {
+        // Final and cancelled rows may still carry the earlier delay announcement.
+        if (gameState == 3 || gameState == 4) return false
         val blob = delayBlob()
         if (isDelayText(blob)) return true
         val inProgress = gameState == 2 || gameState == 5
@@ -255,7 +257,7 @@ data class KboOfficialGame(
         statusText = statusText(),
         cancelReason = if (status() == GameStatus.CANCELED) cancelReasonLabel().orEmpty() else "",
         isSuspended = isSuspendedGame(),
-        resumeTime = parseResumeClock(delayBlob()),
+        resumeTime = if (isSuspendedGame()) parseResumeClock(delayBlob()) else "",
         stadium = stadium.trim(),
         startTime = startTime.trim(),
         homeLogoUrl = resolveTeamLogoUrl(homeId.trim().uppercase(), homeEmblem, seasonId),
@@ -329,7 +331,7 @@ data class KboOfficialGame(
             statusText = statusText(),
             cancelReason = reason,
             isSuspended = delayed,
-            resumeTime = parseResumeClock(delayBlob()),
+            resumeTime = if (delayed) parseResumeClock(delayBlob()) else "",
             broadChannel = broadChannel.trim(),
             inning = if (live) inning else 0,
             isTopInning = isTopInning,

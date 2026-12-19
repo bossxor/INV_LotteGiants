@@ -1,6 +1,7 @@
 package com.bossxor.lottegiants.data
 
 import kotlinx.serialization.Serializable
+import java.io.IOException
 
 @Serializable
 data class ScheduleResponse(
@@ -8,6 +9,12 @@ data class ScheduleResponse(
     val success: Boolean = false,
     val result: ScheduleResult? = null,
 )
+
+/** A provider error is not proof that the selected date has no games. */
+internal fun ScheduleResponse.requireScheduleGames(): List<GameDto> {
+    if (!success || result == null) throw IOException("경기 일정을 받아오지 못했어요.")
+    return result.games
+}
 
 @Serializable
 data class ScheduleResult(
