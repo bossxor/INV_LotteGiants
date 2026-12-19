@@ -2,7 +2,7 @@ package com.bossxor.lottegiants.data
 
 import android.content.Context
 import com.bossxor.lottegiants.domain.GamePreview
-import com.bossxor.lottegiants.domain.resolveStadiumCoord
+import com.bossxor.lottegiants.domain.knownStadiumName
 import com.bossxor.lottegiants.domain.GameStatus
 import com.bossxor.lottegiants.domain.isPostseason
 import com.bossxor.lottegiants.domain.LOTTE_TEAM_CODE
