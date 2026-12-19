@@ -390,11 +390,11 @@ object UpdateChecker {
     }
 
     private fun signingMismatchMessage(): String =
-        "지금 깔린 앱과 업데이트 파일의 서명이 달라 덮어쓸 수 없습니다. " +
-            "앱을 삭제한 뒤 같은 서명(릴리스) APK로 한 번만 다시 설치하면 이후에는 앱 안에서 갱신됩니다."
+        "현재 앱과 업데이트 파일의 서명이 다릅니다. 저장 데이터를 지우지 말고, " +
+            "설치한 앱과 같은 채널의 공식 업데이트인지 먼저 확인해 주세요."
 
-    private fun canInstallOver(context: Context, apk: File): Boolean {
-        if (!apk.exists() || apk.length() < 1024L) return false
+    private fun updateArchiveError(context: Context, apk: File, expectedVersionCode: Int): String? {
+        if (!apk.exists() || apk.length() < 1024L) return "다운로드된 APK가 없거나 손상됐습니다."
         val pm = context.packageManager
         val archiveFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             PackageManager.GET_SIGNING_CERTIFICATES
@@ -402,7 +402,22 @@ object UpdateChecker {
             @Suppress("DEPRECATION")
             PackageManager.GET_SIGNATURES
         }
-        val archive = pm.getPackageArchiveInfo(apk.absolutePath, archiveFlags) ?: return false
+        val archive = pm.getPackageArchiveInfo(apk.absolutePath, archiveFlags)
+            ?: return "다운로드한 APK 정보를 읽을 수 없습니다."
+        when (
+            updateArchiveProblem(
+                context.packageName,
+                BuildConfig.VERSION_CODE.toLong(),
+                archive.packageName,
+                archive.longVersionCode,
+                expectedVersionCode.toLong(),
+            )
+        ) {
+            UpdateArchiveProblem.DifferentPackage -> return "다운로드한 APK가 현재 앱용이 아닙니다."
+            UpdateArchiveProblem.NotANewerVersion -> return "다운로드한 APK가 현재 앱보다 새 버전이 아닙니다."
+            UpdateArchiveProblem.VersionMismatch -> return "릴리스 정보와 APK 버전이 다릅니다. 잠시 후 다시 확인해 주세요."
+            null -> Unit
+        }
         archive.applicationInfo?.let { appInfo ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 appInfo.sourceDir = apk.absolutePath
@@ -416,7 +431,7 @@ object UpdateChecker {
         }
         val installed = runCatching {
             pm.getPackageInfo(context.packageName, archiveFlags)
-        }.getOrNull() ?: return true
+        }.getOrNull() ?: return "현재 설치된 앱의 정보를 확인할 수 없습니다."
         val installedSigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             installed.signingInfo?.apkContentsSigners?.map { it.toCharsString() }.orEmpty()
         } else {
@@ -429,8 +444,8 @@ object UpdateChecker {
             @Suppress("DEPRECATION")
             archive.signatures?.map { it.toCharsString() }.orEmpty()
         }
-        if (installedSigs.isEmpty() || archiveSigs.isEmpty()) return false
-        return installedSigs.any { it in archiveSigs }
+        if (installedSigs.isEmpty() || archiveSigs.isEmpty()) return signingMismatchMessage()
+        return if (installedSigs.any { it in archiveSigs }) null else signingMismatchMessage()
     }
 
     fun canInstallPackages(context: Context): Boolean =
@@ -463,12 +478,13 @@ object UpdateChecker {
         try {
             val out = downloadApk(context, info.apkUrl, onProgress)
                 ?: return@withContext InstallResult.DownloadFailed("APK 다운로드에 실패했습니다.")
-            store?.setPendingUpdate(out.absolutePath, info.versionCode)
-            if (!canInstallOver(context, out)) {
+            val archiveError = updateArchiveError(context, out, info.versionCode)
+            if (archiveError != null) {
                 store?.clearPendingUpdate()
                 out.delete()
-                return@withContext InstallResult.DownloadFailed(signingMismatchMessage())
+                return@withContext InstallResult.DownloadFailed(archiveError)
             }
+            store?.setPendingUpdate(out.absolutePath, info.versionCode)
             if (!canInstallPackages(context)) {
                 withContext(Dispatchers.Main) {
                     openInstallPermissionSettings(context)
@@ -497,10 +513,11 @@ object UpdateChecker {
             store.clearPendingUpdate()
             return@withContext InstallResult.DownloadFailed("다운로드된 APK를 찾을 수 없습니다.")
         }
-        if (!canInstallOver(context, file)) {
+        val archiveError = updateArchiveError(context, file, store.pendingUpdateVersionCode())
+        if (archiveError != null) {
             store.clearPendingUpdate()
             file.delete()
-            return@withContext InstallResult.DownloadFailed(signingMismatchMessage())
+            return@withContext InstallResult.DownloadFailed(archiveError)
         }
         if (!canInstallPackages(context)) {
             withContext(Dispatchers.Main) {

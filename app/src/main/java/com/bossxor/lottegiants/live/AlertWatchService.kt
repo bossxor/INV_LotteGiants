@@ -12,7 +12,6 @@ import com.bossxor.lottegiants.data.GiantsRepository
 import com.bossxor.lottegiants.data.NotificationType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -32,7 +31,7 @@ import kotlin.coroutines.coroutineContext
 class AlertWatchService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var pollJob: Job? = null
+    private val pollFlight = AlertWatchSingleFlight(scope)
     private var foregroundStarted = false
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -45,13 +44,12 @@ class AlertWatchService : Service() {
             stopSelfSafely()
             return START_NOT_STICKY
         }
-        scope.launch {
+        pollFlight.start {
             if (!shouldRun()) {
                 stopSelfSafely()
-                return@launch
+                return@start
             }
-            if (pollJob?.isActive == true) return@launch
-            pollJob = scope.launch { pollLoop() }
+            pollLoop()
         }
         return START_STICKY
     }
@@ -136,7 +134,6 @@ class AlertWatchService : Service() {
     }
 
     override fun onDestroy() {
-        pollJob?.cancel()
         scope.cancel()
         if (foregroundStarted) {
             runCatching {

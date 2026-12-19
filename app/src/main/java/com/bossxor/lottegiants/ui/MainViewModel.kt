@@ -178,7 +178,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val overlayTeamCard: StateFlow<LotteTeamCard?> = _overlayTeamCard.asStateFlow()
 
     private var viewingGameId: String? = null
-    private var fullRelayFor: String? = null
+    private enum class RelaySlot { OVERLAY, LIVE, NEXT }
+    private data class RelayTarget(val gameId: String, val slot: RelaySlot)
+    private val relayRequests = RelayRequestGate<RelayTarget>()
 
     private var pollJob: Job? = null
     private var seasonJob: Job? = null
@@ -289,9 +291,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun selectLiveGame(gameId: String) {
         if (gameId.isBlank()) return
-        viewingGameId = null
-        _viewingGame.value = null
-        fullRelayFor = null
+        backToLotte()
         viewModelScope.launch {
             repo.store.setPreferredLiveGameId(gameId)
             refreshNow()
@@ -444,7 +444,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewingGeneration = generation
         viewingGameId = gameId
         _viewingGame.value = null
-        fullRelayFor = null
+        relayRequests.reset()
         viewModelScope.launch {
             _viewingLoading.value = true
             try {
@@ -468,25 +468,67 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewingGameId = null
         _viewingGame.value = null
         _viewingLoading.value = false
-        fullRelayFor = null
+        relayRequests.reset()
     }
+
+    private fun relayTarget(gameId: String): RelayTarget? {
+        if (gameId.isBlank()) return null
+        if (viewingGameId != null) {
+            return RelayTarget(gameId, RelaySlot.OVERLAY)
+                .takeIf { viewingGameId == gameId && _viewingGame.value?.gameId == gameId }
+        }
+        val snapshot = _snapshot.value ?: return null
+        return when (gameId) {
+            snapshot.lotteGame?.gameId -> RelayTarget(gameId, RelaySlot.LIVE)
+            snapshot.nextLotteGame?.gameId -> RelayTarget(gameId, RelaySlot.NEXT)
+            else -> null
+        }
+    }
+
+    private fun relayCard(target: RelayTarget): LotteGameInfo? =
+        when (target.slot) {
+            RelaySlot.OVERLAY -> _viewingGame.value
+            RelaySlot.LIVE -> _snapshot.value?.lotteGame
+            RelaySlot.NEXT -> _snapshot.value?.nextLotteGame
+        }?.takeIf { it.gameId == target.gameId }
 
     /** 중계 탭을 열 때 지난 이닝 문자중계를 한 번에 합친다. */
     fun ensureFullRelay(gameId: String) {
-        if (gameId.isBlank() || fullRelayFor == gameId) return
+        val target = relayTarget(gameId) ?: return
+        val seed = relayCard(target) ?: return
+        val ticket = relayRequests.begin(target) ?: return
         viewModelScope.launch {
-            val current = _viewingGame.value?.takeIf { it.gameId == gameId }
-                ?: _snapshot.value?.lotteGame?.takeIf { it.gameId == gameId }
-                ?: _snapshot.value?.nextLotteGame?.takeIf { it.gameId == gameId }
-                ?: return@launch
-            val expanded = runCatching { repo.expandFullRelay(current) }.getOrNull() ?: return@launch
-            fullRelayFor = gameId
-            when {
-                _viewingGame.value?.gameId == gameId -> _viewingGame.value = expanded
-                _snapshot.value?.lotteGame?.gameId == gameId ->
-                    _snapshot.value = _snapshot.value?.copy(lotteGame = expanded)
-                _snapshot.value?.nextLotteGame?.gameId == gameId ->
-                    _snapshot.value = _snapshot.value?.copy(nextLotteGame = expanded)
+            var applied = false
+            try {
+                val expanded = repo.expandFullRelay(seed) ?: return@launch
+                if (expanded.recentTexts.isEmpty()) return@launch
+                applied = relayRequests.publishIfCurrent(ticket, current = { requested ->
+                    if (relayTarget(gameId) == requested) relayCard(requested) else null
+                }) { latest ->
+                    // Expand only history. Scores and counts may have been updated
+                    // while the historical request was suspended.
+                    val texts = (latest.recentTexts + expanded.recentTexts)
+                        .distinctBy { Triple(it.inning, it.isTopInning, it.seqno) }
+                        .sortedByDescending { it.seqno }
+                    val representedInnings = latest.pitchLocations.mapTo(mutableSetOf()) { it.inning }
+                    val pitches = if (latest === seed) {
+                        expanded.pitchLocations.ifEmpty { latest.pitchLocations }
+                    } else {
+                        expanded.pitchLocations.filter { it.inning !in representedInnings } + latest.pitchLocations
+                    }
+                    val withHistory = latest.copy(recentTexts = texts, pitchLocations = pitches)
+                    when (target.slot) {
+                        RelaySlot.OVERLAY -> _viewingGame.value = withHistory
+                        RelaySlot.LIVE -> _snapshot.value = _snapshot.value?.copy(lotteGame = withHistory)
+                        RelaySlot.NEXT -> _snapshot.value = _snapshot.value?.copy(nextLotteGame = withHistory)
+                    }
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Exception) {
+                Log.w("LiveVM", "full relay load failed", failure)
+            } finally {
+                relayRequests.finish(ticket, applied)
             }
         }
     }
@@ -501,8 +543,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val id = viewingGameId ?: return
         val generation = viewingGeneration
         if (isTodayLotteGame(id, snap)) {
-            viewingGameId = null
-            _viewingGame.value = null
+            backToLotte()
             return
         }
         val existing = _viewingGame.value

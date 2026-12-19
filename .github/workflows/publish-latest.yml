@@ -10,8 +10,14 @@ on:
 permissions:
   contents: write
 
+# Never publish from a review checkout, even if the workflow is dispatched manually.
+concurrency:
+  group: lotte-signed-latest
+  cancel-in-progress: false
+
 jobs:
   publish:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

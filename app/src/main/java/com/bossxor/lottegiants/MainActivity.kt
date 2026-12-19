@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
@@ -54,6 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -587,12 +590,10 @@ private fun AppScaffold(
             title = { Text("집관 안내", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "경기 중 점수를 빨리 보려면 아래를 켜 두세요.\n\n" +
-                        "· 알림 허용\n" +
-                        "· 배터리 사용량 최적화 제외\n" +
-                        "· 삼성 잠자기 앱에서 빼기\n" +
-                        "· 홈 화면 위젯\n\n" +
-                        "설정에서 내 팀을 바꿀 수 있습니다.",
+                    "점수만 보려면 바로 시작하세요. 응원팀은 설정에서 바꿀 수 있습니다.\n\n" +
+                        "경기 알림을 받고 싶다면 알림을 허용하세요. 알림이 자주 늦을 때만 " +
+                        "배터리 최적화 또는 삼성 잠자기 앱 설정을 확인하세요.\n\n" +
+                        "홈 화면 위젯은 원할 때 추가할 수 있습니다.",
                 )
             },
             confirmButton = {
@@ -883,6 +884,7 @@ private fun CompactBottomBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .selectableGroup()
                     .padding(horizontal = 6.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -892,14 +894,18 @@ private fun CompactBottomBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
                     Column(
                         Modifier
                             .weight(1f)
-                            .clickable { onSelectTab(index) }
+                            .selectable(
+                                selected = selected,
+                                role = Role.Tab,
+                                onClick = { onSelectTab(index) },
+                            )
                             .padding(vertical = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Icon(
                             item.icon,
-                            contentDescription = item.label,
+                            contentDescription = null,
                             modifier = Modifier.size(20.dp),
                             tint = tint,
                         )
