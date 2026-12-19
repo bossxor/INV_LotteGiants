@@ -1,0 +1,53 @@
+name: Lotte isolated Android UX follow-up
+on:
+  push:
+    branches: [qa/ux-three-hour]
+permissions:
+  contents: read
+concurrency:
+  group: lotte-ux-three-hour-emulator
+  cancel-in-progress: false
+jobs:
+  device:
+    runs-on: ubuntu-latest
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'platform-tools platforms;android-36'
+      - name: Build unsigned review fixture with the runner debug identity
+        run: |
+          test ! -e keystore.properties
+          test ! -e local.properties
+          test "$GITHUB_REF" = refs/heads/qa/ux-three-hour
+          chmod +x gradlew
+          env -u GITHUB_TOKEN ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+      - name: Enable KVM on this disposable runner
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_5
+          disable-animations: true
+          script: |
+            bash verification/ux-hour/run-follow-up.sh RED app/build/outputs/apk/debug/app-debug.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: isolated-ux-xml
+          path: build/verification-isolated-ui/**/*.xml
+          if-no-files-found: ignore
+          retention-days: 2
