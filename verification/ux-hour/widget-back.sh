@@ -272,8 +272,17 @@ try:
     # Exactly ONE Back press; never repeat in the wait loop. No shell-forced Activity navigation.
     wait_xml("06-one-back-reaches-live",
              lambda x: active_tab(x, "라이브") and not find(x, historical_error) and not find(x, historical_loading), 18)
+    # New historical request then ordinary bottom-tab switch (no external handoff).
+    start_app("--es", "open_tab", "live", "--es", "game_id", "20010102LTOB0")
+    wait_xml("07-another-historical-failure-confirmed",
+             lambda x: active_tab(x, "라이브") and find(x, historical_error) and find(x, "다시 시도"), 65)
+    tap_label("08-tap-bottom-standings", "순위")
+    wait_xml("09-direct-standings-selected", lambda x: active_tab(x, "순위"))
+    shell("input", "keyevent", "KEYCODE_BACK")
+    wait_xml("10-one-back-after-tab-switch",
+             lambda x: active_tab(x, "라이브") and not find(x, historical_error) and not find(x, historical_loading), 18)
     require(not permission_granted(), "Navigation changed notification permission")
-    print("LOTTE_HISTORICAL_TO_STANDINGS_BACK_PASS: confirmed historical no-data -> fresh standings -> one Back to ordinary live")
+    print("LOTTE_HISTORICAL_TO_STANDINGS_BACK_PASS: confirmed historical no-data -> fresh and direct standings -> one Back each to ordinary live")
 finally:
     if installed:
         try:
