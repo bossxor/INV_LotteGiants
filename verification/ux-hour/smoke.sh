@@ -1,0 +1,147 @@
+#!/usr/bin/env bash
+set -euo pipefail
+python3 - "$@" <<'PY_LOTTE_SMOKE'
+#!/usr/bin/env python3
+"""Disposable-emulator only: Lotte first-run dismiss, Settings/tab semantics and rotation."""
+import os
+import re
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+if len(sys.argv) != 2:
+    sys.exit("usage: python3 verification/isolated-ui-smoke.py app-debug.apk")
+apk = Path(sys.argv[1]).resolve()
+serial = os.environ.get("ANDROID_SERIAL", "")
+if not serial:
+    found = subprocess.check_output(["adb", "devices"], text=True).splitlines()[1:]
+    online = [line.split()[0] for line in found if line.endswith("\tdevice")]
+    if len(online) != 1:
+        sys.exit("Refusing: exactly one online emulator required")
+    serial = online[0]
+if not re.fullmatch(r"emulator-[0-9]+", serial):
+    sys.exit("Refusing non-emulator serial")
+package = "com.bossxor.lottegiants"
+out = Path("build/verification-isolated-ui")
+out.mkdir(parents=True, exist_ok=True)
+def adb(*args, check=True):
+    return subprocess.run(["adb", "-s", serial, *args], check=check, timeout=40, text=True, capture_output=True)
+def shell(*args, check=True):
+    return adb("shell", *args, check=check).stdout.strip()
+def require(cond, message):
+    if not cond:
+        raise AssertionError(message)
+
+require(shell("getprop", "ro.kernel.qemu") == "1", "Refusing non-QEMU device")
+require(shell("getprop", "sys.boot_completed") == "1", "Emulator not booted")
+require(int(shell("getprop", "ro.build.version.sdk")) >= 33, "API 33+ required")
+require(apk.is_file(), "Debug APK missing")
+sdk = Path(os.environ.get("ANDROID_SDK_ROOT") or os.environ.get("ANDROID_HOME") or "")
+aapt_candidates = sorted((sdk / "build-tools").glob("*/aapt2"))
+require(bool(aapt_candidates), "No Android aapt2; cannot verify network removal")
+permissions = subprocess.check_output([str(aapt_candidates[-1]), "dump", "permissions", str(apk)], text=True, timeout=20)
+require("package: " + package in permissions or "package: name='" + package + "'" in permissions,
+        "Unexpected APK package")
+require("android.permission.INTERNET" not in permissions, "Refusing APK with INTERNET permission")
+require(not shell("pm", "path", package, check=False), "Require a fresh isolated emulator; package is already installed")
+
+# Do not start or install the app until the fixture is offline.
+shell("cmd", "connectivity", "airplane-mode", "enable")
+shell("svc", "wifi", "disable")
+shell("svc", "data", "disable")
+require(shell("settings", "get", "global", "airplane_mode_on") == "1", "Airplane mode not set")
+for _ in range(20):
+    routes = shell("ip", "route", "show", "table", "all")
+    routes6 = shell("ip", "-6", "route", "show", "table", "all")
+    if not re.search(r"^default\s", routes + "\n" + routes6, re.M):
+        break
+    time.sleep(1)
+else:
+    sys.exit("Refusing to launch app: emulator still has default network route")
+
+def xml_snapshot(tag):
+    shell("uiautomator", "dump", "/data/local/tmp/lotte-qa.xml")
+    xml = shell("cat", "/data/local/tmp/lotte-qa.xml")
+    (out / (tag + ".xml")).write_text(xml, encoding="utf-8")
+    return ET.fromstring(xml)
+def labels(node):
+    return (node.get("text", ""), node.get("content-desc", ""))
+def find(root, target):
+    return [n for n in root.iter("node") if target in labels(n)]
+def wait_xml(tag, predicate, timeout=30):
+    end = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < end:
+        try:
+            last = xml_snapshot(tag)
+            if predicate(last):
+                return last
+        except (ET.ParseError, subprocess.SubprocessError):
+            pass
+        time.sleep(.5)
+    raise AssertionError("Timed out: " + tag)
+def rect(node):
+    values = list(map(int, re.findall(r"-?\d+", node.get("bounds", ""))))
+    require(len(values) == 4, "Missing screen bounds")
+    return values
+def selected_node(root, label):
+    parents = {child: parent for parent in root.iter() for child in parent}
+    for item in find(root, label):
+        while item is not None and item.tag == "node":
+            if item.get("selected") == "true" and item.get("clickable") == "true":
+                return item
+            item = parents.get(item)
+    return None
+def tap(node):
+    x1,y1,x2,y2 = rect(node)
+    require(x2 > x1 and y2 > y1, "Target has no visible bounds")
+    shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+def permission_granted():
+    raw = shell("dumpsys", "package", package)
+    match = re.search(r"android\.permission\.POST_NOTIFICATIONS:\s*granted=(true|false)", raw)
+    require(match is not None, "Missing notification runtime permission status")
+    return match.group(1) == "true"
+def owns_tree(root):
+    return any(n.get("package") == package for n in root.iter("node"))
+def no_system_permission(root):
+    return not any("permissioncontroller" in n.get("package", "") for n in root.iter("node"))
+
+installed = False
+try:
+    shell("wm", "size", "720x1560")
+    shell("wm", "density", "360") # 320dp portrait width
+    shell("settings", "put", "system", "font_scale", "2.0")
+    shell("settings", "put", "system", "accelerometer_rotation", "0")
+    shell("cmd", "window", "user-rotation", "lock", "0")
+    require(shell("am", "get-current-user") == "0", "Expected isolated owner user")
+    require("2.0" == shell("settings", "get", "system", "font_scale"), "font_scale did not persist")
+    adb("install", "--user", "0", str(apk))
+    installed = True
+    require("android.permission.INTERNET" not in shell("dumpsys", "package", package), "Installed APK has INTERNET permission")
+    require(not permission_granted(), "Unexpected notification permission before cold launch")
+    launch = shell("am", "start", "-W", "--user", "0", "-n", package + "/.MainActivity")
+    require("Error" not in launch, launch)
+    first = wait_xml("01-guide-320dp-font200", lambda x: find(x, "점수 먼저 보기") and no_system_permission(x))
+    require(find(first, "알림 허용"), "Optional allow action is missing")
+    tap(find(first, "점수 먼저 보기")[0])
+    home = wait_xml("02-skipped-home", lambda x: owns_tree(x) and no_system_permission(x) and not find(x, "집관 안내") and selected_node(x, "라이브") is not None and find(x, "설정"))
+    require(not permission_granted(), "Score-only flow unexpectedly granted notifications")
+    tabs = [n for n in find(home, "설정") if n.get("clickable") == "true"] or find(home, "설정")
+    tap(tabs[-1])
+    before = wait_xml("03-settings-portrait", lambda x: selected_node(x, "설정") is not None and find(x, "테마 · 알림 · 업데이트"))
+    require(rect(selected_node(before, "설정"))[2] <= 720, "Settings tab extends past portrait screen")
+    shell("cmd", "window", "user-rotation", "lock", "1")
+    rotated = wait_xml("04-settings-landscape", lambda x: x.get("rotation") == "1" and selected_node(x, "설정") is not None and find(x, "테마 · 알림 · 업데이트"), 40)
+    shell("cmd", "window", "user-rotation", "lock", "0")
+    wait_xml("05-settings-portrait-again", lambda x: x.get("rotation") == "0" and selected_node(x, "설정") is not None and find(x, "테마 · 알림 · 업데이트"), 40)
+    shell("input", "keyevent", "KEYCODE_BACK")
+    wait_xml("06-back-live", lambda x: selected_node(x, "라이브") is not None and not find(x, "집관 안내"))
+    require(not permission_granted(), "Score-only permission changed during navigation")
+    print("LOTTE_ISOLATED_UI_PASS: skip, 320dp/200%, selected tab semantics, rotation both ways, Back")
+finally:
+    if installed:
+        adb("uninstall", package, check=False)
+
+PY_LOTTE_SMOKE
