@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -35,6 +38,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -62,8 +68,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bossxor.lottegiants.domain.GameStatus
@@ -80,6 +88,10 @@ import com.bossxor.lottegiants.domain.isTeamHome
 import com.bossxor.lottegiants.domain.kboToday
 import com.bossxor.lottegiants.domain.teamCodeToName
 import com.bossxor.lottegiants.domain.teamWon
+import com.bossxor.lottegiants.ui.DayScheduleStatus
+import com.bossxor.lottegiants.ui.GameLoadPhase
+import com.bossxor.lottegiants.ui.daySchedulePresentation
+import com.bossxor.lottegiants.ui.isSeasonResults
 import com.bossxor.lottegiants.ui.LotteGold
 import com.bossxor.lottegiants.ui.LotteRed
 import com.bossxor.lottegiants.ui.LoseRed
@@ -118,6 +130,12 @@ fun ResultsScreen(
     seasonGames: List<MiniGame> = emptyList(),
     seasonLoading: Boolean = false,
     myTeamCode: String = LOTTE_TEAM_CODE,
+    daySchedule: DayScheduleStatus = DayScheduleStatus(
+        selectedDate,
+        if (loading) GameLoadPhase.LOADING else GameLoadPhase.READY,
+    ),
+    seasonFailed: Boolean = false,
+    onRetrySeason: () -> Unit = onRefresh,
 ) {
     var mode by remember { mutableIntStateOf(0) } // 0 list, 1 calendar
     val today = remember { kboToday() }
@@ -158,9 +176,10 @@ fun ResultsScreen(
         }
     }
 
+    val seasonMode = isSeasonResults(calendarMode = mode == 1, teamCode = resultsTeamCode)
     PullToRefreshBox(
-        isRefreshing = refreshing,
-        onRefresh = onRefresh,
+        isRefreshing = if (seasonMode) seasonLoading else refreshing,
+        onRefresh = if (seasonMode) onRetrySeason else onRefresh,
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(
@@ -178,12 +197,15 @@ fun ResultsScreen(
                     subtitle = "경기를 누르면 상세",
                     modifier = Modifier.weight(1f),
                 )
-                ModeChip("리스트", mode == 0) { mode = 0 }
-                Spacer(Modifier.width(6.dp))
-                ModeChip("캘린더", mode == 1) { mode = 1 }
+                Row(Modifier.selectableGroup()) {
+                    ModeChip("리스트", mode == 0) { mode = 0 }
+                    Spacer(Modifier.width(6.dp))
+                    ModeChip("캘린더", mode == 1) { mode = 1 }
+                }
             }
             Spacer(Modifier.height(10.dp))
             LazyRow(
+                modifier = Modifier.selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(vertical = 2.dp),
             ) {
@@ -206,9 +228,10 @@ fun ResultsScreen(
                         monthGames = monthGames,
                         calendarMonth = calendarMonth,
                         seasonLoading = seasonLoading,
+                        seasonFailed = seasonFailed,
                         loading = seasonLoading && seasonGames.isEmpty() && monthGames.none { it.involvesTeam(resultsTeamCode) },
                         onOpenGame = onOpenGame,
-                        onRetry = onRefresh,
+                        onRetry = onRetrySeason,
                         modifier = Modifier.weight(1f),
                     )
                 } else {
@@ -246,6 +269,7 @@ fun ResultsScreen(
                     val chipWidth = 52.dp
                     val sidePad = ((maxWidth - chipWidth) / 2).coerceAtLeast(2.dp)
                     LazyRow(
+                        modifier = Modifier.selectableGroup(),
                         state = dateListState,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = sidePad, vertical = 4.dp),
@@ -265,7 +289,10 @@ fun ResultsScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 val focus = myTeamCode.ifBlank { LOTTE_TEAM_CODE }
-                val visibleGames = remember(games, focus) { games.distinctBy { it.gameId }.sortedWith(teamFirstComparator(focus)) }
+                val presentation = daySchedulePresentation(selectedDate, daySchedule, games)
+                val visibleGames = remember(presentation.games, focus) {
+                    presentation.games.distinctBy { it.gameId }.sortedWith(teamFirstComparator(focus))
+                }
                 val lotteGames = visibleGames.filter { it.involvesTeam(focus) }
                 val swipeModifier = Modifier
                     .weight(1f)
@@ -275,7 +302,7 @@ fun ResultsScreen(
                         onSwipe = { delta -> withSwipeLock { shiftDay(delta) } },
                     )
                 when {
-                    loading && games.isEmpty() -> {
+                    presentation.phase == GameLoadPhase.LOADING && visibleGames.isEmpty() -> {
                         Box(swipeModifier, contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                         }
@@ -283,7 +310,11 @@ fun ResultsScreen(
                     visibleGames.isEmpty() -> {
                         Box(swipeModifier) {
                             EmptyRetry(
-                                message = "해당 일자 KBO 경기가 없습니다.",
+                                message = if (presentation.phase == GameLoadPhase.FAILED) {
+                                    "해당 일자 경기를 불러오지 못했습니다."
+                                } else {
+                                    "해당 일자 KBO 경기가 없습니다."
+                                },
                                 onRetry = onRefresh,
                             )
                         }
@@ -293,6 +324,9 @@ fun ResultsScreen(
                             modifier = swipeModifier,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            if (presentation.phase == GameLoadPhase.FAILED) {
+                                item(key = "day-load-failed") { CachedScheduleNote(onRetry = onRefresh) }
+                            }
                             if (lotteGames.size >= 2) {
                                 item {
                                     Text("더블헤더 · ${teamCodeToName(focus)} ${lotteGames.size}경기", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -317,6 +351,7 @@ fun ResultsScreen(
                     selectedDate = selectedDate,
                     monthGames = monthGames,
                     dayGames = games,
+                    daySchedule = daySchedule,
                     today = today,
                     onSelectDate = onSelectDate,
                     onSelectMonth = onSelectMonth,
@@ -339,6 +374,7 @@ private fun TeamSeasonList(
     monthGames: List<MiniGame>,
     calendarMonth: YearMonth,
     seasonLoading: Boolean,
+    seasonFailed: Boolean,
     loading: Boolean,
     onOpenGame: (String) -> Unit,
     onRetry: () -> Unit,
@@ -373,8 +409,16 @@ private fun TeamSeasonList(
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
-            teamGames.isEmpty() -> EmptyRetry(message = "${name} 경기가 없습니다.", onRetry = onRetry)
+            teamGames.isEmpty() -> EmptyRetry(
+                message = if (seasonFailed) "시즌 경기를 불러오지 못했습니다." else "${name} 경기가 없습니다.",
+                onRetry = onRetry,
+            )
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (seasonFailed) {
+                    item(key = "season-load-failed") {
+                        CachedScheduleNote(message = "시즌 조회에 실패해 확인된 기록만 표시합니다.", onRetry = onRetry)
+                    }
+                }
                 grouped.forEach { (date, dayGames) ->
                     item(key = "h-$date") {
                         Text(
@@ -425,37 +469,48 @@ fun EmptyRetry(message: String, onRetry: (() -> Unit)? = null) {
             .padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        Text(
+            message,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+        )
         if (onRetry != null) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "다시 시도",
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-                    .clickable(onClick = onRetry)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
-            )
+            Spacer(Modifier.height(6.dp))
+            TextButton(onClick = onRetry) { Text("다시 시도") }
         }
     }
 }
 
 @Composable
+private fun CachedScheduleNote(
+    message: String = "새 일정을 불러오지 못해 이전에 확인한 경기를 표시합니다.",
+    onRetry: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        TextButton(onClick = onRetry) { Text("다시 시도") }
+    }
+}
+
+@Composable
 private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Text(
-        label,
-        modifier = Modifier
+    Box(
+        Modifier
             .widthIn(min = 48.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
-        textAlign = TextAlign.Center,
-        color = if (selected) LotteRed else MaterialTheme.colorScheme.onSurfaceVariant,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        fontSize = 13.sp,
-    )
+            .heightIn(min = 48.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            textAlign = TextAlign.Center,
+            color = if (selected) LotteRed else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            fontSize = 13.sp,
+        )
+    }
 }
 
 @Composable
@@ -481,7 +536,7 @@ private fun DateChip(
             .width(52.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(bg)
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -506,6 +561,7 @@ private fun CalendarMonthView(
     selectedDate: LocalDate,
     monthGames: List<MiniGame>,
     dayGames: List<MiniGame>,
+    daySchedule: DayScheduleStatus,
     today: LocalDate,
     onSelectDate: (LocalDate) -> Unit,
     onSelectMonth: (YearMonth) -> Unit,
@@ -527,9 +583,12 @@ private fun CalendarMonthView(
             while (size % 7 != 0) add(null)
         }
     }
-    val selectedGames = dayGames.ifEmpty {
-        monthGames.filter { it.gameDate == selectedDate.toString() }
-    }
+    val selectedPresentation = daySchedulePresentation(
+        selectedDate,
+        daySchedule,
+        dayGames,
+        calendarFallback = monthGames.filter { it.gameDate == selectedDate.toString() },
+    )
     val weeks = remember(cells) { cells.chunked(7) }
 
     fun shiftMonth(delta: Long) {
@@ -614,7 +673,7 @@ private fun CalendarMonthView(
             fontSize = 14.sp,
         )
         Spacer(Modifier.height(8.dp))
-        val games = selectedGames
+        val games = selectedPresentation.games
             .distinctBy { it.gameId }
             .filter { filterTeamCode.isBlank() || it.involvesTeam(filterTeamCode) }
             .sortedWith(teamFirstComparator(focusTeamCode))
@@ -626,8 +685,26 @@ private fun CalendarMonthView(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (games.isEmpty()) {
-                item { EmptyRetry(message = "경기가 없습니다.", onRetry = onRetry) }
+                item {
+                    if (selectedPresentation.phase == GameLoadPhase.LOADING) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        }
+                    } else {
+                        EmptyRetry(
+                            message = if (selectedPresentation.phase == GameLoadPhase.FAILED) {
+                                "해당 일자 경기를 불러오지 못했습니다."
+                            } else {
+                                "경기가 없습니다."
+                            },
+                            onRetry = onRetry,
+                        )
+                    }
+                }
             } else {
+                if (selectedPresentation.phase == GameLoadPhase.FAILED) {
+                    item(key = "calendar-day-load-failed") { CachedScheduleNote(onRetry = onRetry) }
+                }
                 items(games, key = { it.gameId }) { g ->
                     ResultGameCard(g, focusTeamCode = focusTeamCode, onOpen = { onOpenGame(g.gameId) })
                 }
@@ -713,7 +790,7 @@ private fun RowScope.CalendarDayCell(
                     .clip(RoundedCornerShape(8.dp))
                     .border(borderWidth, border, RoundedCornerShape(8.dp))
                     .background(cellBg)
-                    .clickable { onSelectDate(date) }
+                    .selectable(selected = date == selectedDate, role = Role.RadioButton) { onSelectDate(date) }
                     .padding(horizontal = 2.dp, vertical = 3.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -757,6 +834,7 @@ private fun RowScope.CalendarDayCell(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ResultGameCard(
     g: MiniGame,
@@ -771,7 +849,7 @@ private fun ResultGameCard(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .clickable(role = Role.Button, onClick = onOpen)
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -781,6 +859,9 @@ private fun ResultGameCard(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         g.awayName,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         fontWeight = if (g.awayTeamCode.equals(focusTeamCode, true) || g.awayName.contains(focusName)) {
                             FontWeight.Bold
                         } else {
@@ -792,6 +873,9 @@ private fun ResultGameCard(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         g.homeName,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         fontWeight = if (g.homeTeamCode.equals(focusTeamCode, true) || g.homeName.contains(focusName)) {
                             FontWeight.Bold
                         } else {
@@ -802,7 +886,10 @@ private fun ResultGameCard(
                     TeamLogo(g.homeLogoUrl, size = 22)
                 }
                 Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     if (teamHome != null) {
                         StatusPill(
                             if (teamHome) "홈" else "원정",
@@ -880,8 +967,8 @@ private fun StatusPill(text: String, color: Color) {
         color = readableText(color),
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
-        maxLines = 1,
-        softWrap = false,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
