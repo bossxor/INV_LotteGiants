@@ -66,7 +66,7 @@ import com.bossxor.lottegiants.domain.teamNameToCode
 import com.bossxor.lottegiants.domain.parseKboStartMillis
 import com.bossxor.lottegiants.domain.dhSuffix
 import com.bossxor.lottegiants.domain.gameCountdownLabel
-import com.bossxor.lottegiants.domain.resolveStadiumCoord
+import com.bossxor.lottegiants.domain.knownStadiumName
 import com.bossxor.lottegiants.domain.widgetFooterLine
 import com.bossxor.lottegiants.live.GameSchedulerWorker
 import kotlinx.coroutines.withTimeoutOrNull
@@ -793,7 +793,8 @@ private fun BeforeWide(
     if (footer.isNotBlank()) {
         Text(footer, style = TextStyle(color = muted, fontSize = 13.sp), maxLines = 1)
     }
-    val weather = snap?.weather?.takeIf { g.stadium.isNotBlank() && it.stadium == resolveStadiumCoord(g.stadium).name }
+    val weatherVenue = g.stadium.takeIf(String::isNotBlank)?.let { knownStadiumName(it) }
+    val weather = snap?.weather?.takeIf { weatherVenue != null && it.stadium == weatherVenue }
     if (pregame && weather != null) {
         val w = weather
         Text(

@@ -468,9 +468,10 @@ class GiantsRepository private constructor(context: Context) {
         val weatherStadium = lotteInfo?.stadium?.takeIf { it.isNotBlank() }
             ?: nextLotte?.stadium?.takeIf { it.isNotBlank() }
             ?: teamHomeStadiumName(focus)
-        var weather = prev?.weather?.takeIf { it.stadium == resolveStadiumCoord(weatherStadium, teamHomeStadiumName(focus)).name }
+        val weatherVenue = knownStadiumName(weatherStadium, teamHomeStadiumName(focus))
+        var weather = prev?.weather?.takeIf { weatherVenue != null && it.stadium == weatherVenue }
         val weatherFresh = weather != null && now - weather.fetchedAtMillis in 0 until WEATHER_TTL_MS
-        if (weatherStadium.isNotBlank() && !weatherFresh) {
+        if (weatherVenue != null && !weatherFresh) {
             weather = runCatching { fetchStadiumWeather(weatherStadium, focus) }.getOrNull() ?: weather
         }
         lotteInfo = lotteInfo?.let { g ->

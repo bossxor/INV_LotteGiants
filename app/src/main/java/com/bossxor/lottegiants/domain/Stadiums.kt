@@ -46,3 +46,8 @@ fun weatherSummaryKo(code: Int): String = when (code) {
     96, 99 -> "뇌우·우박"
     else -> "보통"
 }
+
+
+/** Optional enrichments must not make the whole scorecard fail for an unfamiliar venue. */
+internal fun knownStadiumName(stadium: String, fallbackName: String = "사직"): String? =
+    runCatching { resolveStadiumCoord(stadium, fallbackName).name }.getOrNull()

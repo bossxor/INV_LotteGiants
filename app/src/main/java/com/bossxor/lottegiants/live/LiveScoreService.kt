@@ -292,6 +292,8 @@ class LiveScoreService : Service() {
         super.onDestroy()
     }
 
+    enum class ReshowResult { DISPLAYED, DISABLED, NO_GAME, FAILED }
+
     companion object {
         private const val TAG = "LiveScoreService"
         private const val EXTRA_FORCE_SHOW = "force_show"
@@ -339,8 +341,6 @@ class LiveScoreService : Service() {
         fun restart(context: Context) {
             start(context)
         }
-
-        enum class ReshowResult { DISPLAYED, DISABLED, NO_GAME, FAILED }
 
         /** Only pin a score once posting is allowed and the target game is known. */
         suspend fun reshow(context: Context): ReshowResult {
