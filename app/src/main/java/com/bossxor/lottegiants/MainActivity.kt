@@ -156,8 +156,9 @@ class MainActivity : ComponentActivity() {
                 val selectedDate by vm.selectedDate.collectAsStateWithLifecycle()
                 val secondsUntilRefresh by vm.secondsUntilRefresh.collectAsStateWithLifecycle()
                 val isRefreshing by vm.isRefreshing.collectAsStateWithLifecycle()
-                val monthGames by vm.monthGames.collectAsStateWithLifecycle()
+                val monthState by vm.monthSchedule.collectAsStateWithLifecycle()
                 val calendarMonth by vm.calendarMonth.collectAsStateWithLifecycle()
+                val monthForScreen = monthState.takeIf { it.month == calendarMonth }
                 val weather by vm.weather.collectAsStateWithLifecycle()
                 val entryDate by vm.entryDate.collectAsStateWithLifecycle()
                 val dayEntry by vm.dayEntry.collectAsStateWithLifecycle()
@@ -375,8 +376,11 @@ class MainActivity : ComponentActivity() {
                     onRefresh = vm::refreshNow,
                     onRefreshStandings = vm::refreshStandings,
                     onRefreshDayGames = vm::refreshDayGames,
-                    monthGames = monthGames,
+                    monthGames = monthForScreen?.games.orEmpty(),
                     calendarMonth = calendarMonth,
+                    monthSchedulePhase = monthForScreen?.phase ?: com.bossxor.lottegiants.ui.GameLoadPhase.LOADING,
+                    unverifiedMonthDays = monthForScreen?.unverifiedDays ?: 0,
+                    onRetryMonth = { vm.loadMonthGames(calendarMonth) },
                     onSelectMonth = vm::selectCalendarMonth,
                     weather = weather,
                     entryDate = entryDate,
@@ -559,6 +563,9 @@ private fun AppScaffold(
     onRefreshDayGames: () -> Unit,
     monthGames: List<com.bossxor.lottegiants.domain.MiniGame>,
     calendarMonth: java.time.YearMonth,
+    monthSchedulePhase: com.bossxor.lottegiants.ui.GameLoadPhase,
+    unverifiedMonthDays: Int,
+    onRetryMonth: () -> Unit,
     onSelectMonth: (java.time.YearMonth) -> Unit,
     weather: com.bossxor.lottegiants.domain.StadiumWeather?,
     entryDate: java.time.LocalDate,
@@ -874,6 +881,9 @@ private fun AppScaffold(
                         onSelectDate = onSelectDate,
                         calendarMonth = calendarMonth,
                         monthGames = monthGames,
+                        monthSchedulePhase = monthSchedulePhase,
+                        unverifiedMonthDays = unverifiedMonthDays,
+                        onRetryMonth = onRetryMonth,
                         onSelectMonth = onSelectMonth,
                         onRefresh = onRefreshDayGames,
                         refreshing = isRefreshing,

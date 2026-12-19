@@ -782,58 +782,38 @@ class GiantsRepository private constructor(context: Context) {
         return naver.map { it.toMiniGame(kboCancelLabel = reasons[it.matchKey()]) }
     }
 
-    suspend fun fetchGamesForMonth(month: YearMonth): List<MiniGame> {
-        val kbo = schedules.range(month.atDay(1), month.atEndOfMonth())
-        if (kbo.isNotEmpty()) {
-            return coroutineScope {
-                kbo.groupBy { it.isoDate() }.map { (dayStr, dayGames) ->
-                    async {
-                        val date = runCatching { LocalDate.parse(dayStr) }.getOrDefault(month.atDay(1))
-                        kboToMiniGames(date, dayGames)
-                    }
-                }.flatMap { it.await() }
-            }
-        }
+    suspend fun fetchGamesForMonth(month: YearMonth): ScheduleCoverage =
+        fetchScheduleRange(month.atDay(1), month.atEndOfMonth())
 
-        val from = month.atDay(1).format(DateTimeFormatter.ISO_LOCAL_DATE)
-        val to = month.atEndOfMonth().format(DateTimeFormatter.ISO_LOCAL_DATE)
-        val naver = api.getGames(fromDate = from, toDate = to)
-            .result?.games.orEmpty()
-            .filter { it.categoryId == "kbo" }
-        return coroutineScope {
-            naver.groupBy { it.gameDate }.flatMap { (dayStr, games) ->
-                val date = runCatching { LocalDate.parse(dayStr) }.getOrNull() ?: return@flatMap emptyList()
-                val reasons = cancelReasonsFor(games, date)
-                games.map { it.toMiniGame(kboCancelLabel = reasons[it.matchKey()]) }
-            }
-        }
-    }
+    suspend fun fetchGamesForSeason(year: Int): ScheduleCoverage =
+        fetchScheduleRange(LocalDate.of(year, 3, 1), LocalDate.of(year, 11, 15))
 
-    suspend fun fetchGamesForSeason(year: Int): List<MiniGame> {
-        val from = LocalDate.of(year, 3, 1)
-        val to = LocalDate.of(year, 11, 15)
-        val out = mutableListOf<MiniGame>()
+    private suspend fun fetchScheduleRange(from: LocalDate, to: LocalDate): ScheduleCoverage {
+        val days = mutableListOf<DaySchedule<MiniGame>>()
         var cursor = from
-        while (!cursor.isAfter(to)) {
-            val end = cursor.plusDays(9).let { if (it.isAfter(to)) to else it }
-            val kbo = fetchKboGamesCached(cursor, end)
-            if (kbo.isNotEmpty()) {
-                kbo.groupBy { it.isoDate() }.forEach { (dayStr, dayGames) ->
-                    val date = runCatching { LocalDate.parse(dayStr) }.getOrDefault(cursor)
-                    out += kboToMiniGames(date, dayGames)
-                }
+        while (cursor <= to) {
+            val end = minOf(cursor.plusDays(9), to)
+            val official = schedules.rangeWithCoverage(cursor, end).map { day ->
+                DaySchedule(day.date, kboToMiniGames(day.date, day.games), day.verified)
+            }
+            days += reconcileSchedule(official) { first, last ->
+                api.getGames(fromDate = first.toString(), toDate = last.toString())
+                    .requireScheduleGames()
+                    .filter { it.categoryId == "kbo" }
+                    .map { game ->
+                        check(game.gameId.isNotBlank()) { "보조 일정에 경기 식별자가 없어요" }
+                        LocalDate.parse(game.gameDate) to game
+                    }
+                    .filter { (date, _) -> date in first..last }
+                    .groupBy({ it.first }, { it.second })
+                    .mapValues { (date, games) ->
+                        val reasons = cancelReasonsFor(games, date)
+                        games.map { it.toMiniGame(kboCancelLabel = reasons[it.matchKey()]) }
+                    }
             }
             cursor = end.plusDays(1)
         }
-        if (out.isEmpty()) {
-            var ym = YearMonth.from(from)
-            val endYm = YearMonth.from(to)
-            while (!ym.isAfter(endYm)) {
-                out += fetchGamesForMonth(ym)
-                ym = ym.plusMonths(1)
-            }
-        }
-        return out
+        return ScheduleCoverage(days.flatMap { it.games }, days.filterNot { it.verified }.mapTo(linkedSetOf()) { it.date })
     }
 
     private suspend fun kboToMiniGames(date: LocalDate, games: List<KboOfficialGame>): List<MiniGame> =

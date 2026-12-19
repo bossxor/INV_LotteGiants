@@ -137,6 +137,9 @@ fun ResultsScreen(
     ),
     seasonFailed: Boolean = false,
     onRetrySeason: () -> Unit = onRefresh,
+    monthSchedulePhase: GameLoadPhase = GameLoadPhase.READY,
+    unverifiedMonthDays: Int = 0,
+    onRetryMonth: () -> Unit = onRefresh,
 ) {
     var mode by rememberSaveable { mutableIntStateOf(0) } // 0 list, 1 calendar
     val today = remember { kboToday() }
@@ -351,6 +354,9 @@ fun ResultsScreen(
                     month = calendarMonth,
                     selectedDate = selectedDate,
                     monthGames = monthGames,
+                    monthSchedulePhase = monthSchedulePhase,
+                    unverifiedMonthDays = unverifiedMonthDays,
+                    onRetryMonth = onRetryMonth,
                     dayGames = games,
                     daySchedule = daySchedule,
                     today = today,
@@ -360,7 +366,7 @@ fun ResultsScreen(
                     onSwipeDay = { delta -> withSwipeLock { shiftDay(delta) } },
                     swipeEnabled = !swipeLock,
                     onOpenGame = onOpenGame,
-                    focusTeamCode = resultsTeamCode.ifBlank { LOTTE_TEAM_CODE },
+                    focusTeamCode = resultsTeamCode.ifBlank { myTeamCode.ifBlank { LOTTE_TEAM_CODE } },
                     filterTeamCode = resultsTeamCode,
                 )
             }
@@ -417,7 +423,7 @@ private fun TeamSeasonList(
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (seasonFailed) {
                     item(key = "season-load-failed") {
-                        CachedScheduleNote(message = "시즌 조회에 실패해 확인된 기록만 표시합니다.", onRetry = onRetry)
+                        CachedScheduleNote(message = "시즌 전체를 확인하지 못해 현재 확보한 일정만 표시합니다.", onRetry = onRetry)
                     }
                 }
                 grouped.forEach { (date, dayGames) ->
@@ -561,6 +567,9 @@ private fun CalendarMonthView(
     month: YearMonth,
     selectedDate: LocalDate,
     monthGames: List<MiniGame>,
+    monthSchedulePhase: GameLoadPhase,
+    unverifiedMonthDays: Int,
+    onRetryMonth: () -> Unit,
     dayGames: List<MiniGame>,
     daySchedule: DayScheduleStatus,
     today: LocalDate,
@@ -599,118 +608,148 @@ private fun CalendarMonthView(
         onSelectDate(next.atDay(day))
     }
 
-    Column(modifier.fillMaxSize()) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .swipeChangeDay(enabled = swipeEnabled, onSwipe = { delta -> shiftMonth(delta) }),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { shiftMonth(-1) }) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "이전 달")
-                }
-                Text(
-                    month.format(DateTimeFormatter.ofPattern("yyyy년 M월", Locale.KOREAN)),
-                    modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.Center,
-                    fontWeight = FontWeight.Bold,
-                )
-                IconButton(onClick = { shiftMonth(1) }) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "다음 달")
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth()) {
-                listOf("일", "월", "화", "수", "목", "금", "토").forEachIndexed { i, w ->
+    val games = selectedPresentation.games
+        .distinctBy { it.gameId }
+        .filter { filterTeamCode.isBlank() || it.involvesTeam(filterTeamCode) }
+        .sortedWith(teamFirstComparator(focusTeamCode))
+    val daySwipe = Modifier.fillMaxWidth().swipeChangeDay(enabled = swipeEnabled, onSwipe = onSwipeDay)
+    // Keep every date and the selected day's games reachable even on a short landscape screen.
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item(key = "calendar-grid") {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .swipeChangeDay(enabled = swipeEnabled, onSwipe = { delta -> shiftMonth(delta) }),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { shiftMonth(-1) }) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "이전 달")
+                    }
                     Text(
-                        w,
-                        Modifier.weight(1f),
+                        month.format(DateTimeFormatter.ofPattern("yyyy년 M월", Locale.KOREAN)),
+                        modifier = Modifier.weight(1f),
                         textAlign = TextAlign.Center,
-                        fontSize = 11.sp,
-                        color = when (i) {
-                            0 -> LoseRed
-                            6 -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
                         fontWeight = FontWeight.Bold,
                     )
+                    IconButton(onClick = { shiftMonth(1) }) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "다음 달")
+                    }
                 }
-            }
-            Spacer(Modifier.height(4.dp))
-            weeks.forEach { week ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    week.forEach { date ->
-                        CalendarDayCell(
-                            date = date,
-                            cellGames = date?.let { byDate[it.toString()].orEmpty() }.orEmpty(),
-                            selectedDate = selectedDate,
-                            today = today,
-                            onSelectDate = onSelectDate,
-                            focusTeamCode = focusTeamCode,
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    listOf("일", "월", "화", "수", "목", "금", "토").forEachIndexed { i, w ->
+                        Text(
+                            w,
+                            Modifier.weight(1f),
+                            textAlign = TextAlign.Center,
+                            fontSize = 11.sp,
+                            color = when (i) {
+                                0 -> LoseRed
+                                6 -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
-                Spacer(Modifier.height(3.dp))
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("승", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(WinGreen))
-                Text("패", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(LoseRed))
-                Text("무", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(LotteGold))
-                Text("·", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("홈", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CalHomeBlue)
-                Text("원정", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CalAwayRed)
-                Text("= 예정·진행", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
+                weeks.forEach { week ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        week.forEach { date ->
+                            CalendarDayCell(
+                                date = date,
+                                cellGames = date?.let { byDate[it.toString()].orEmpty() }.orEmpty(),
+                                selectedDate = selectedDate,
+                                today = today,
+                                onSelectDate = onSelectDate,
+                                focusTeamCode = focusTeamCode,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(3.dp))
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("승", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(WinGreen))
+                    Text("패", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(LoseRed))
+                    Text("무", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(LotteGold))
+                    Text("·", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("홈", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CalHomeBlue)
+                    Text("원정", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CalAwayRed)
+                    Text("= 예정·진행", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            selectedDate.format(DateTimeFormatter.ofPattern("M월 d일 경기", Locale.KOREAN)),
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
-        )
-        Spacer(Modifier.height(8.dp))
-        val games = selectedPresentation.games
-            .distinctBy { it.gameId }
-            .filter { filterTeamCode.isBlank() || it.involvesTeam(filterTeamCode) }
-            .sortedWith(teamFirstComparator(focusTeamCode))
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .swipeChangeDay(enabled = swipeEnabled, onSwipe = onSwipeDay),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (games.isEmpty()) {
-                item {
+        val monthMessage = when {
+            monthSchedulePhase == GameLoadPhase.LOADING -> "월간 일정 확인 중"
+            monthSchedulePhase == GameLoadPhase.FAILED -> "월간 일정을 확인하지 못했어요."
+            unverifiedMonthDays > 0 -> "이 달의 ${unverifiedMonthDays}일 일정은 아직 확인하지 못했어요."
+            else -> null
+        }
+        if (monthMessage != null) {
+            item(key = "calendar-month-coverage") {
+                Text(monthMessage, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            }
+            if (monthSchedulePhase != GameLoadPhase.LOADING) {
+                item(key = "calendar-month-retry") {
+                    TextButton(onClick = onRetryMonth) { Text("월간 일정 다시 불러오기") }
+                }
+            }
+        }
+        item(key = "calendar-agenda-title") {
+            Text(
+                selectedDate.format(DateTimeFormatter.ofPattern("M월 d일 경기", Locale.KOREAN)),
+                modifier = daySwipe,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+            )
+        }
+        if (games.isEmpty()) {
+            item(key = "calendar-agenda-state") {
+                Box(daySwipe) {
                     if (selectedPresentation.phase == GameLoadPhase.LOADING) {
                         Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                         }
                     } else {
-                        EmptyRetry(
-                            message = if (selectedPresentation.phase == GameLoadPhase.FAILED) {
+                        Text(
+                            if (selectedPresentation.phase == GameLoadPhase.FAILED) {
                                 "해당 일자 경기를 불러오지 못했습니다."
                             } else {
                                 "경기가 없습니다."
                             },
-                            onRetry = onRetry,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
                         )
                     }
                 }
-            } else {
-                if (selectedPresentation.phase == GameLoadPhase.FAILED) {
-                    item(key = "calendar-day-load-failed") { CachedScheduleNote(onRetry = onRetry) }
-                }
-                items(games, key = { it.gameId }) { g ->
-                    ResultGameCard(g, focusTeamCode = focusTeamCode, onOpen = { onOpenGame(g.gameId) })
+            }
+            if (selectedPresentation.phase != GameLoadPhase.LOADING) {
+                item(key = "calendar-agenda-retry") {
+                    Box(daySwipe, contentAlignment = Alignment.Center) {
+                        TextButton(onClick = onRetry) { Text("다시 시도") }
+                    }
                 }
             }
-            item { Spacer(Modifier.height(16.dp)) }
+        } else {
+            if (selectedPresentation.phase == GameLoadPhase.FAILED) {
+                item(key = "calendar-day-load-failed") {
+                    Box(daySwipe) { CachedScheduleNote(onRetry = onRetry) }
+                }
+            }
+            items(games, key = { "game:" + it.gameId }) { g ->
+                Box(daySwipe) { ResultGameCard(g, focusTeamCode = focusTeamCode, onOpen = { onOpenGame(g.gameId) }) }
+            }
         }
     }
 }

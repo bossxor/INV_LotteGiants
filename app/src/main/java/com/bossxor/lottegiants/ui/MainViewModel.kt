@@ -89,8 +89,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 결과 탭에서 날짜를 고르면 false. 오전 5시 경계에 '오늘'을 따라간다. */
     private var followKboToday = true
 
-    private val _monthGames = calendarController.monthGames
-    val monthGames: StateFlow<List<MiniGame>> = _monthGames.asStateFlow()
+    internal val monthSchedule = calendarController.monthSchedule.asStateFlow()
 
     private val _calendarMonth = calendarController.month
     val calendarMonth: StateFlow<YearMonth> = _calendarMonth.asStateFlow()
@@ -247,7 +246,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun ensureResultsTab() {
         if (_dayGames.value.isEmpty()) loadGamesForDate(_selectedDate.value)
-        if (_monthGames.value.isEmpty()) loadMonthGames(_calendarMonth.value)
+        if (!calendarController.monthSchedule.value.let { it.month == _calendarMonth.value && it.phase == GameLoadPhase.READY }) loadMonthGames(_calendarMonth.value)
     }
 
     fun ensurePlayersTab() {
@@ -623,11 +622,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         seasonJob = viewModelScope.launch {
             _seasonLoading.value = true
             try {
-                val games = repo.fetchGamesForSeason(year)
+                val coverage = repo.fetchGamesForSeason(year)
                 if (seasonRequestedYear == year && isActive) {
-                    _seasonGames.value = games
+                    _seasonGames.value = coverage.games
                     seasonLoadedYear = year
-                    _seasonFailed.value = false
+                    _seasonFailed.value = coverage.unverifiedDates.isNotEmpty()
                 }
             } catch (e: CancellationException) {
                 throw e

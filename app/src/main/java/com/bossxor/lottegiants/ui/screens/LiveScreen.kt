@@ -1667,20 +1667,21 @@ private fun RelayTab(g: LotteGameInfo, snapshot: LiveSnapshot? = null, onRetry: 
             if (g.recentTexts.isEmpty() && g.inning <= 0) {
                 Text("중계 텍스트가 없습니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                val innings = remember(g.inning, g.isTopInning, g.status, g.recentTexts.size, g.lotteInningScores.size) {
+                val innings = remember(
+                    g.inning, g.isTopInning, g.status, g.recentTexts,
+                    g.lotteInningScores.size, g.opponentInningScores.size,
+                ) {
                     buildRelayInningKeys(g)
                 }
-                val liveLabel = remember(g.inning, g.isTopInning) {
-                    inningHalfLabel(g.inning, g.isTopInning)
+                val defaultLabel = remember(g.status, g.inning, g.isTopInning, g.recentTexts, innings) {
+                    preferredRelayInning(g, innings)
                 }
-                var selectedLabel by remember { mutableStateOf("") }
-                var pinnedToLive by remember { mutableStateOf(true) }
-                LaunchedEffect(liveLabel, innings) {
-                    if (selectedLabel.isBlank() || pinnedToLive) {
-                        selectedLabel = innings.firstOrNull { it.label == liveLabel }?.label
-                            ?: innings.lastOrNull()?.label.orEmpty()
-                    } else if (innings.none { it.label == selectedLabel }) {
-                        selectedLabel = innings.lastOrNull()?.label.orEmpty()
+                var selectedLabel by remember(g.gameId) { mutableStateOf("") }
+                var followDefault by remember(g.gameId) { mutableStateOf(true) }
+                LaunchedEffect(defaultLabel, innings, g.gameId) {
+                    if (selectedLabel.isBlank() || followDefault || innings.none { it.label == selectedLabel }) {
+                        selectedLabel = defaultLabel
+                        followDefault = true
                     }
                 }
                 LazyRow(
@@ -1693,7 +1694,7 @@ private fun RelayTab(g: LotteGameInfo, snapshot: LiveSnapshot? = null, onRetry: 
                             selected = selectedLabel == key.label,
                         ) {
                             selectedLabel = key.label
-                            pinnedToLive = key.label == liveLabel
+                            followDefault = key.label == defaultLabel
                         }
                     }
                 }
@@ -1719,59 +1720,6 @@ private fun RelayTab(g: LotteGameInfo, snapshot: LiveSnapshot? = null, onRetry: 
             }
         }
     }
-}
-
-private data class RelayInningKey(val inning: Int, val isTop: Boolean, val label: String)
-
-/** 1회초부터 현재(또는 종료) 이닝까지 초·말 칩 목록 */
-private fun buildRelayInningKeys(g: LotteGameInfo): List<RelayInningKey> {
-    val maxFromScores = maxOf(g.lotteInningScores.size, g.opponentInningScores.size)
-    val maxFromTexts = g.recentTexts.maxOfOrNull { it.inning } ?: 0
-    val maxInn = maxOf(g.inning, maxFromScores, maxFromTexts, 1)
-    val keys = mutableListOf<RelayInningKey>()
-    for (inn in 1..maxInn) {
-        keys.add(RelayInningKey(inn, true, "${inn}회초"))
-        val includeBottom = when {
-            inn < g.inning -> true
-            inn > g.inning -> true
-            g.inning <= 0 -> true
-            g.status == GameStatus.ENDED || g.status == GameStatus.CANCELED -> true
-            !g.isTopInning -> true
-            inn < maxInn -> true
-            else -> false
-        }
-        if (includeBottom) keys.add(RelayInningKey(inn, false, "${inn}회말"))
-    }
-    // 텍스트에만 있는 half(초/말 미상 → N회)도 칩에 반영
-    g.recentTexts
-        .filter { it.isTopInning == null }
-        .map { "${it.inning}회" }
-        .distinct()
-        .forEach { label ->
-            if (keys.none { it.label == label }) {
-                val inn = label.removeSuffix("회").toIntOrNull() ?: return@forEach
-                keys.add(RelayInningKey(inn, true, label))
-            }
-        }
-    return keys.sortedWith(compareBy({ it.inning }, { if (it.isTop) 0 else 1 }))
-}
-
-private fun matchesRelayInning(t: com.bossxor.lottegiants.domain.RelayText, selected: RelayInningKey?): Boolean {
-    if (selected == null || t.inning != selected.inning) return false
-    // 「N회」칩(초·말 통합)이거나, 초/말 미상이면 해당 이닝 칩에 모두 표시
-    if (selected.label.endsWith("회") && !selected.label.endsWith("회초") && !selected.label.endsWith("회말")) {
-        return true
-    }
-    return when (t.isTopInning) {
-        null -> true
-        else -> t.isTopInning == selected.isTop
-    }
-}
-
-private fun inningHalfLabel(inning: Int, isTop: Boolean?): String = when (isTop) {
-    true -> "${inning}회초"
-    false -> "${inning}회말"
-    null -> "${inning}회"
 }
 
 @Composable

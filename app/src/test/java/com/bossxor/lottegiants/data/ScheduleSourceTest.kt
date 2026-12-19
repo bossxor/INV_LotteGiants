@@ -83,4 +83,27 @@ class ScheduleSourceTest {
         assertEquals("new", src.day(day).single().gameId)
         assertEquals(2, api.calls)
     }
+    @Test fun rangeCoverageDistinguishesConfirmedEmptyFromStaleBackoff() = runBlocking {
+        var now = 0L
+        val api = FakeApi(fail = false)
+        val src = ScheduleSource(api) { now }
+        val d = kboToday().plusDays(20)
+        val date = KboOfficialApi.dateParam(d)
+        api.games = listOf(KboOfficialGame(gameId = "old", gameDate = date))
+        assertEquals(true, src.rangeWithCoverage(d, d).single().verified)
+        now = 700_000L
+        api.fail = true
+        repeat(2) {
+            val stale = src.rangeWithCoverage(d, d).single()
+            assertEquals(false, stale.verified)
+            assertEquals("old", stale.games.single().gameId)
+        }
+        assertEquals(2, api.calls)
+        now += 60_001L
+        api.fail = false
+        api.games = emptyList()
+        val verifiedEmpty = src.rangeWithCoverage(d, d).single()
+        assertEquals(true, verifiedEmpty.verified)
+        assertEquals(emptyList<KboOfficialGame>(), verifiedEmpty.games)
+    }
 }

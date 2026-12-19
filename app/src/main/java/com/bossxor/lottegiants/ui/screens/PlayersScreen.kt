@@ -78,13 +78,7 @@ fun PlayersScreen(
     }
 
     val filtered = remember(jerseyPlayers, query) {
-        val q = query.trim()
-        if (q.isEmpty()) jerseyPlayers
-        else jerseyPlayers.filter {
-            it.name.contains(q, ignoreCase = true) ||
-                it.backNumber.contains(q) ||
-                it.position.contains(q, ignoreCase = true)
-        }
+        filterRosterPlayers(jerseyPlayers, query)
     }
 
     PullToRefreshBox(
@@ -197,7 +191,7 @@ fun PlayersScreen(
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    placeholder = { Text("이름 · 등번호 · 포지션") },
+                    placeholder = { Text("이름 · 등번호(예: #00) · 포지션") },
                     shape = RoundedCornerShape(12.dp),
                 )
                 Spacer(Modifier.height(10.dp))

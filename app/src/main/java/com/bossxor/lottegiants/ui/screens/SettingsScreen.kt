@@ -19,6 +19,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -105,6 +107,7 @@ import kotlinx.coroutines.withContext
 private const val MAX_SETTINGS_BACKUP_BYTES = 2 * 1024 * 1024
 private class SettingsBackupTooLarge : java.io.IOException()
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     themeMode: ThemeMode,
@@ -478,10 +481,15 @@ fun SettingsScreen(
         var notifEnabled by remember(context) {
             mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
         }
-        DisposableEffect(notificationLifecycle, context) {
+        val showNowBarStatus = liveMode == LiveDisplayMode.LOCK_NOW
+        var nowBarStatus by remember(context, showNowBarStatus) {
+            mutableStateOf(if (showNowBarStatus) NotificationHelper.nowBarStatus(context) else null)
+        }
+        DisposableEffect(notificationLifecycle, context, showNowBarStatus) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     notifEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                    if (showNowBarStatus) nowBarStatus = NotificationHelper.nowBarStatus(context)
                 }
             }
             notificationLifecycle.addObserver(observer)
@@ -552,9 +560,8 @@ fun SettingsScreen(
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (liveMode == LiveDisplayMode.LOCK_NOW) {
+                nowBarStatus?.let { nowBar ->
                     Spacer(Modifier.height(8.dp))
-                    val nowBar = remember { NotificationHelper.nowBarStatus(context) }
                     Text(
                         NotificationHelper.nowBarStatusLabel(nowBar),
                         fontSize = 11.sp,
@@ -591,15 +598,21 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
-                LIVE_LEAD_MINUTE_OPTIONS.chunked(4).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        row.forEach { mins ->
-                            ModeChip(liveLeadChipLabel(mins), liveLead == mins) {
-                                scope.launch {
-                                    store.setLiveLeadMinutes(mins)
-                                    if (store.isLiveScoreEnabled()) {
-                                NotificationHelper.refreshLiveNotificationIfNeeded(context)
-                            }
+                FlowRow(
+                    modifier = Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    LIVE_LEAD_MINUTE_OPTIONS.forEach { mins ->
+                        ModeChip(
+                            label = liveLeadChipLabel(mins),
+                            selected = liveLead == mins,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            scope.launch {
+                                store.setLiveLeadMinutes(mins)
+                                if (store.isLiveScoreEnabled()) {
+                                    NotificationHelper.refreshLiveNotificationIfNeeded(context)
                                 }
                             }
                         }
@@ -1035,11 +1048,16 @@ private fun AppSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun ModeChip(label: String, selected: Boolean?, onClick: () -> Unit) {
+private fun ModeChip(
+    label: String,
+    selected: Boolean?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val shape = RoundedCornerShape(10.dp)
     Text(
         label,
-        modifier = Modifier
+        modifier = modifier
             .clip(shape)
             .background(if (selected == true) LotteRed.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant)
             .border(1.dp, if (selected == true) LotteRed else MaterialTheme.colorScheme.outline, shape)
