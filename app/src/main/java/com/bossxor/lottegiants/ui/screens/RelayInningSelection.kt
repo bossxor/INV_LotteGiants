@@ -51,7 +51,7 @@ internal fun matchesRelayInning(t: RelayText, selected: RelayInningKey?): Boolea
     }
 }
 
-private fun inningHalfLabel(inning: Int, isTop: Boolean?): String = when (isTop) {
+internal fun inningHalfLabel(inning: Int, isTop: Boolean?): String = when (isTop) {
     true -> "${inning}회초"
     false -> "${inning}회말"
     null -> "${inning}회"
