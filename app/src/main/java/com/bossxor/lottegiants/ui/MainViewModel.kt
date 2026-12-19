@@ -115,8 +115,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _recentEntries = entryController.recent
     val recentEntries: StateFlow<List<EntryDayResult>> = _recentEntries.asStateFlow()
 
-    private val _teamCard = MutableStateFlow<LotteTeamCard?>(null)
-    val teamCard: StateFlow<LotteTeamCard?> = _teamCard.asStateFlow()
+    private val focusedTeamTrend = FocusedTeamTrend<LotteTeamCard>(viewModelScope) { teamCode ->
+        repo.fetchTeamCard(teamKeuboSlug(teamCode))
+    }
+    internal val teamCard = focusedTeamTrend.selection
 
     private val _batterLeaders = MutableStateFlow<List<LeaderPlayer>>(emptyList())
     val batterLeaders: StateFlow<List<LeaderPlayer>> = _batterLeaders.asStateFlow()
@@ -199,6 +201,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var seasonRequestedYear: Int? = null
 
     init {
+        viewModelScope.launch {
+            myTeamCode.collect { focusedTeamTrend.focusChanged(normalizeTeamCode(it)) }
+        }
         viewModelScope.launch {
             _snapshot.value = repo.store.loadSnapshot()
             refreshWeatherFromSnapshot(_snapshot.value)
@@ -286,11 +291,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshNow() {
+        val trendRequest = focusedTeamTrend.refresh(normalizeTeamCode(currentTeamCode()))
         viewModelScope.launch {
             _isRefreshing.value = true
             try {
                 refreshOnce(force = true)
-                runCatching { repo.fetchLotteTeamCard() }.onSuccess { _teamCard.value = it }
+                trendRequest.join()
             } finally {
                 _isRefreshing.value = false
                 stopPolling()
@@ -310,6 +316,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshStandings() {
         if (standingsJob?.isActive == true) return
+        val trendRequest = focusedTeamTrend.refresh(normalizeTeamCode(currentTeamCode()))
         _standingsPhase.value = GameLoadPhase.LOADING
         standingsJob = viewModelScope.launch {
             _isRefreshing.value = true
@@ -322,7 +329,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: Exception) {
                     _standingsPhase.value = GameLoadPhase.FAILED
                 }
-                runCatching { repo.fetchLotteTeamCard() }.onSuccess { _teamCard.value = it }
+                trendRequest.join()
                 runCatching { repo.fetchLeaders(false) }
                     .onSuccess { _batterLeaders.value = it }
                     .onFailure { _error.value = it.message }
