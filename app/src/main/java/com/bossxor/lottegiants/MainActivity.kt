@@ -387,7 +387,7 @@ class MainActivity : ComponentActivity() {
                     entryChangeDates = entryChangeDates,
                     onSelectEntryDate = vm::selectEntryDate,
                     onOpenEntrySmart = vm::openEntrySmart,
-                    teamCard = teamCard,
+                    teamCard = teamCard?.cardFor(myTeamCode),
                     batterLeaders = batterLeaders,
                     pitcherLeaders = pitcherLeaders,
                     themeMode = themeMode,
