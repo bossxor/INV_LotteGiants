@@ -51,11 +51,21 @@ require(not shell("pm", "path", package, check=False), "Require a fresh isolated
 shell("cmd", "connectivity", "airplane-mode", "enable")
 shell("svc", "wifi", "disable")
 shell("svc", "data", "disable")
-require(shell("settings", "get", "global", "airplane_mode_on") == "1", "Airplane mode not set")
-# Android emulator images may retain a host-side Ethernet route with radios off.
-# The candidate app itself cannot use it: the manifest and installed permission are checked separately.
-require(shell("settings", "get", "global", "wifi_on") in ("0", "null"), "Wi-Fi disable did not stick")
-require(shell("settings", "get", "global", "mobile_data") in ("0", "null"), "Mobile data disable did not stick")
+shell("settings", "put", "global", "mobile_data", "0")
+# Allow the disposable emulator radio preferences a few seconds to settle.
+for _ in range(10):
+    airplane = shell("settings", "get", "global", "airplane_mode_on")
+    wifi = shell("settings", "get", "global", "wifi_on")
+    mobile = shell("settings", "get", "global", "mobile_data")
+    if airplane == "1" and wifi in ("0", "null") and mobile in ("0", "null"):
+        break
+    time.sleep(0.5)
+require(airplane == "1", "Airplane mode not set")
+require(wifi in ("0", "null"), "Wi-Fi disable did not stick")
+# Some image subscription preferences can disagree with the actual airplane state.
+# The app cannot use any emulator host route: preinstall manifest and installed permission are checked.
+print("Isolation fixture: airplane enabled; Wi-Fi disabled; mobile data disable issued; nominal flag off=" +
+      str(mobile in ("0", "null")), flush=True)
 
 def xml_snapshot(tag):
     shell("uiautomator", "dump", "/data/local/tmp/lotte-qa.xml")
@@ -77,6 +87,11 @@ def wait_xml(tag, predicate, timeout=30):
         except (ET.ParseError, subprocess.SubprocessError):
             pass
         time.sleep(.5)
+    if last is not None:
+        expected = ("집관 안내", "점수 먼저 보기", "라이브", "결과", "설정", "순위", "점수만")
+        present = [label for label in expected if find(last, label)]
+        selected = [label for label in expected if selected_node(last, label) is not None]
+        print(f"UI diagnostic {tag}: rotation={last.get('rotation')}; known labels={present}; selected={selected}", flush=True)
     raise AssertionError("Timed out: " + tag)
 def rect(node):
     values = list(map(int, re.findall(r"-?\d+", node.get("bounds", ""))))

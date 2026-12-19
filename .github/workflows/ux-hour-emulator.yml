@@ -41,11 +41,13 @@ jobs:
           target: google_apis
           profile: pixel_5
           disable-animations: true
-          script: bash verification/ux-hour/smoke.sh app/build/outputs/apk/debug/app-debug.apk
+          script: |
+            bash verification/ux-hour/smoke.sh app/build/outputs/apk/debug/app-debug.apk
+            bash verification/ux-hour/regular.sh app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: isolated-ux-xml
-          path: build/verification-isolated-ui/*.xml
+          path: build/verification-isolated-ui/**/*.xml
           if-no-files-found: ignore
           retention-days: 2
