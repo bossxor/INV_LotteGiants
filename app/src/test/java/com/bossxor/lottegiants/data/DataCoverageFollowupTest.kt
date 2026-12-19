@@ -90,6 +90,10 @@ class DataCoverageFollowupTest {
         assertEquals(listOf(1), source.live("sample")!!.textRelays.map { it.inn })
         val cancelled = CancellationException("switched")
         val interrupted = RelaySource { _, inning -> if (inning == null) response(2, listOf(row(2, "현재"))) else throw cancelled }
-        assertSame(cancelled, runCatching { interrupted.live("sample") }.exceptionOrNull())
+        val failure = runCatching { interrupted.live("sample") }.exceptionOrNull()
+        // Coroutine debug/stacktrace recovery may copy the exception instance;
+        // its cancellation type and reason must cross the archive boundary.
+        assertTrue(failure is CancellationException)
+        assertEquals(cancelled.message, failure?.message)
     }
 }
