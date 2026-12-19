@@ -1241,6 +1241,12 @@ val LotteGameInfo.suspendLabel: String
     )
 
 fun LotteGameInfo.withSuspendFilled(extraText: String = ""): LotteGameInfo {
+    // Historical relay lines can mention a delay long after the game ended.
+    // Only a current delay label may correct a source that reports a suspended game as cancelled.
+    if (status == GameStatus.ENDED ||
+        (status == GameStatus.CANCELED && !isDelayText(statusText) && !isDelayText(cancelReason))) {
+        return if (isSuspended || resumeTime.isNotBlank()) copy(isSuspended = false, resumeTime = "") else this
+    }
     val blob = listOf(statusText, cancelReason, extraText).filter { it.isNotBlank() }.joinToString(" ")
     val delay = isSuspended || isDelayText(blob)
     if (!delay) return this

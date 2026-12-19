@@ -99,17 +99,12 @@ internal class RosterSource(
         if (cachedRaw.isNotEmpty() && cached.isEmpty()) {
             store.setJerseyRoster(code, season, emptyList())
         }
-        val fromSearch = runCatching {
-            KboPlayerSearchParser.fetchTeamPlayers(code)
-        }.onFailure { e ->
-            Log.w("GiantsRepo", "jersey roster search failed: ${e.message}")
-        }.getOrDefault(emptyList())
-        val fromRegister = runCatching {
-            val html = KboRegisterAllParser.fetchHtml()
-            KboRegisterAllParser.parseTeamPlayers(html, code)
-        }.onFailure { e ->
-            Log.w("GiantsRepo", "jersey roster registerAll failed: ${e.message}")
-        }.getOrDefault(emptyList())
+        val fromSearch = jerseyRequest("search") { KboPlayerSearchParser.fetchTeamPlayers(code) }.orEmpty()
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        val fromRegister = jerseyRequest("register") {
+            KboRegisterAllParser.parseTeamPlayers(KboRegisterAllParser.fetchHtml(), code)
+        }.orEmpty()
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         // 선수조회가 1군·퓨처스 전체라 기준. 등록현황은 선수코드가 없어 합치면 1군이 두 번 들어가므로
         // 등번호가 빈 선수만 채운다(선수조회가 실패했을 때만 등록현황 그대로).
         val remote = KboPlayerSearchParser.mergeWithRegister(fromSearch, fromRegister)
@@ -124,18 +119,16 @@ internal class RosterSource(
             if (cached.isNotEmpty()) return@withContext cached
             return@withContext leadersAsJerseyFallback(code)
         }
-        val codeByName = runCatching {
-            val batters = fetchLeaders(false).filter { it.matchesTeam(code) }
-            val pitchers = fetchLeaders(true).filter { it.matchesTeam(code) }
-            (batters + pitchers).associate { it.name to it.playerCode }
-        }.getOrDefault(emptyMap())
-        val enriched = fillBackNumbersFromNaver(
-            remote.map { p ->
-                val pc = p.playerCode.ifBlank { codeByName[p.name].orEmpty() }
-                if (pc == p.playerCode) p else p.copy(playerCode = pc)
-            },
-            season,
-        )
+        // Do not infer IDs from leader names: same-team prospects can share the name of a reported leader.
+        val enriched = fillMissingJerseys(remote, code) { id ->
+            var profile: NaverPlayer? = null
+            for (attempt in 1..2) {
+                profile = jerseyRequest { api.getPlayer(season.toString(), id).result?.player }
+                if (profile != null) break
+            }
+            profile
+        }.sortedWith(compareBy({ it.backNumber.toIntOrNull() ?: Int.MAX_VALUE }, { it.backNumber }, { it.name }))
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         if (!force && jerseyFingerprint(enriched) == jerseyFingerprint(cached)) {
             return@withContext cached.ifEmpty { enriched }
         }
@@ -143,29 +136,13 @@ internal class RosterSource(
         enriched
     }
 
-    /**
-     * KBO가 번호를 안 주는 선수(육성선수 등)만 네이버 선수 API로 채운다. 네이버 backNo 0 은 "없음"이라 버린다.
-     * 호출은 번호가 빈 선수(구단당 4~11명)뿐이고 결과는 로스터 캐시에 들어간다.
-     */
-    private suspend fun fillBackNumbersFromNaver(
-        players: List<EntryPlayer>,
-        season: Int,
-    ): List<EntryPlayer> = coroutineScope {
-        players.map { p ->
-            if (p.backNumber.isNotBlank() || p.playerCode.isBlank()) return@map async { p }
-            async {
-                // 일시 오류로 번호가 빈 채 캐시되지 않도록 한 번 더 시도한다.
-                var no = 0
-                for (attempt in 1..2) {
-                    val got = runCatching { api.getPlayer(season.toString(), p.playerCode).result?.player?.backNo }
-                        .getOrNull()
-                    if (got != null) { no = got; break }
-                }
-                if (no > 0) p.copy(backNumber = no.toString()) else p
-            }
-        }.awaitAll().sortedWith(
-            compareBy({ it.backNumber.toIntOrNull() ?: Int.MAX_VALUE }, { it.backNumber }, { it.name }),
-        )
+    private inline fun <T> jerseyRequest(source: String? = null, fetch: () -> T): T? = try {
+        fetch()
+    } catch (cancel: kotlinx.coroutines.CancellationException) {
+        throw cancel
+    } catch (failure: Exception) {
+        if (source != null) Log.w("GiantsRepo", "jersey roster $source failed", failure)
+        null
     }
 
     private fun jerseyFingerprint(list: List<EntryPlayer>): String =
@@ -176,10 +153,8 @@ internal class RosterSource(
         }
 
     private suspend fun leadersAsJerseyFallback(teamCode: String): List<EntryPlayer> {
-        val batters = runCatching { fetchLeaders(false).filter { it.matchesTeam(teamCode) } }
-            .getOrDefault(emptyList())
-        val pitchers = runCatching { fetchLeaders(true).filter { it.matchesTeam(teamCode) } }
-            .getOrDefault(emptyList())
+        val batters = jerseyRequest { fetchLeaders(false).filter { rosterTeamCode(it.team) == rosterTeamCode(teamCode) } }.orEmpty()
+        val pitchers = jerseyRequest { fetchLeaders(true).filter { rosterTeamCode(it.team) == rosterTeamCode(teamCode) } }.orEmpty()
         return (pitchers.map {
             EntryPlayer(
                 name = it.name,

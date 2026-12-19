@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +18,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -28,6 +32,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +41,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -55,39 +61,9 @@ import com.bossxor.lottegiants.ui.components.ScreenTitle
 import com.bossxor.lottegiants.ui.components.SectionCard
 import com.bossxor.lottegiants.ui.components.TeamLogo
 import java.time.LocalDate
-import java.util.Locale
-import kotlin.math.abs
-
-private data class TitleCategory(
-    val key: String,
-    val title: String,
-    val requireQualified: Boolean,
-    val ascending: Boolean,
-    val valueOf: (LeaderPlayer) -> Double?,
-    val format: (Double) -> String,
-)
-
-private val BATTER_TITLES = listOf(
-    TitleCategory("avg", "타율", true, false, { it.avg.toDoubleOrNull() }) { formatRate(it) },
-    TitleCategory("hr", "홈런", false, false, { it.hr.toDouble() }) { "${it.toInt()}" },
-    TitleCategory("rbi", "타점", false, false, { it.rbi.toDouble() }) { "${it.toInt()}" },
-    TitleCategory("hits", "안타", false, false, { it.hits.toDouble() }) { "${it.toInt()}" },
-    TitleCategory("sb", "도루", false, false, { it.sb.toDouble() }) { "${it.toInt()}" },
-    TitleCategory("ops", "OPS", true, false, { it.ops.toDoubleOrNull() }) { formatOps(it) },
-    TitleCategory("obp", "출루율", true, false, { it.obp.toDoubleOrNull() }) { formatRate(it) },
-    TitleCategory("slg", "장타율", true, false, { it.slg.toDoubleOrNull() }) { formatRate(it) },
-)
-
-private val PITCHER_TITLES = listOf(
-    TitleCategory("era", "평균자책", true, true, { it.era.toDoubleOrNull() }) { formatEra(it) },
-    TitleCategory("wins", "승리", false, false, { it.wins.toDouble() }) { "${it.toInt()}" },
-    TitleCategory("so", "탈삼진", false, false, { it.so.toDouble() }) { "${it.toInt()}" },
-    TitleCategory("saves", "세이브", false, false, { it.saves.toDouble() }) { "${it.toInt()}" },
-    TitleCategory("holds", "홀드", false, false, { it.holds.toDouble() }) { "${it.toInt()}" },
-    TitleCategory("whip", "WHIP", true, true, { it.whip.toDoubleOrNull() }) { formatEra(it) },
-)
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun LeadersScreen(
     batters: List<LeaderPlayer>,
     pitchers: List<LeaderPlayer>,
@@ -99,8 +75,8 @@ fun LeadersScreen(
     onRetry: (() -> Unit)? = null,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var teamOnly by remember(filterTeamCode) {
-        mutableStateOf(filterTeamCode.isNotBlank() && filterTeamCode != LOTTE_TEAM_CODE)
+    var teamOnly by key(filterTeamCode) {
+        rememberSaveable { mutableStateOf(filterTeamCode.isNotBlank() && filterTeamCode != LOTTE_TEAM_CODE) }
     }
     var query by rememberSaveable { mutableStateOf("") }
     val season = remember { LocalDate.now().let { if (it.monthValue < 3) it.year - 1 else it.year } }
@@ -115,7 +91,7 @@ fun LeadersScreen(
     ) {
         ScreenTitle(
             title = "타이틀 순위",
-            subtitle = teamLabel,
+            subtitle = if (teamOnly) "${teamLabel} 선수 · 리그 순위" else "리그 전체",
             leading = if (onBack != null) {
                 {
                     IconButton(onClick = onBack) {
@@ -135,41 +111,39 @@ fun LeadersScreen(
             placeholder = { Text("선수 이름 검색 · ☆로 즐겨찾기") },
         )
         Spacer(Modifier.height(12.dp))
-        Row(
-            Modifier.fillMaxWidth(),
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             TitleTabChip("타자 타이틀", selected = tab == 0) { tab = 0 }
             TitleTabChip("투수 타이틀", selected = tab == 1) { tab = 1 }
-            Spacer(Modifier.weight(1f))
-            TitleTabChip("${teamLabel}만", selected = teamOnly) { teamOnly = !teamOnly }
+            TitleTabChip("${teamLabel}만", selected = teamOnly, isFilter = true) { teamOnly = !teamOnly }
         }
         Spacer(Modifier.height(14.dp))
 
         val categories = if (tab == 0) BATTER_TITLES else PITCHER_TITLES
-        val pool = remember(tab, batters, pitchers, query) {
-            val raw = if (tab == 0) batters else pitchers
-            if (query.isBlank()) raw else raw.filter { it.name.contains(query.trim(), ignoreCase = true) }
+        val raw = if (tab == 0) batters else pitchers
+        val teamFilter = filterTeamCode.takeIf { teamOnly }
+        val hasMatch = remember(raw, query, teamFilter) {
+            raw.any { it.name.contains(query.trim(), ignoreCase = true) && (teamFilter == null || it.matchesTeam(teamFilter)) }
         }
-
-        if (pool.isEmpty()) {
-            EmptyRetry(
-                message = if (query.isNotBlank()) "검색 결과가 없습니다." else "순위 데이터를 불러오지 못했습니다.",
-                onRetry = onRetry,
-            )
+        if (raw.isEmpty()) {
+            EmptyRetry(message = "순위 데이터를 불러오지 못했습니다.", onRetry = onRetry)
+        } else if (!hasMatch) {
+            Text(if (query.isNotBlank()) "검색 결과가 없습니다." else "${teamLabel} 선수가 없습니다.")
         } else {
             categories.forEach { cat ->
                 val key = "${tab}_${cat.key}"
                 val showAll = expanded[key] == true
-                val allEntries = remember(pool, cat.key) { buildTitleRanks(pool, cat).take(20) }
-                val entries = if (teamOnly) allEntries.filter { it.player.matchesTeam(filterTeamCode) } else allEntries
+                val ranked = remember(raw, cat) { buildTitleRanks(raw, cat) }
+                val entries = remember(ranked, query, teamFilter) { filterTitleRanks(ranked, query, teamFilter) }
                 TitleSectionCard(
                     title = "${cat.title} ($season)",
                     entries = if (showAll) entries else entries.take(5),
                     expanded = showAll,
                     canExpand = entries.size > 5,
-                    emptyMessage = if (teamOnly && entries.isEmpty()) "${teamLabel} 선수 없음" else null,
+                    emptyMessage = if (entries.isEmpty()) "표시할 순위 기록이 없습니다." else null,
                     favoriteCodes = favoriteCodes,
                     onToggle = { expanded[key] = !showAll },
                     onPlayerClick = onPlayerClick,
@@ -184,7 +158,7 @@ fun LeadersScreen(
 }
 
 @Composable
-private fun TitleTabChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun TitleTabChip(label: String, selected: Boolean, isFilter: Boolean = false, onClick: () -> Unit) {
     val bg = if (selected) LotteRed else MaterialTheme.colorScheme.surfaceVariant
     val fg = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
     Text(
@@ -192,7 +166,10 @@ private fun TitleTabChip(label: String, selected: Boolean, onClick: () -> Unit) 
         modifier = Modifier
             .clip(RoundedCornerShape(50))
             .background(bg)
-            .clickable(onClick = onClick)
+            .then(
+                if (isFilter) Modifier.toggleable(value = selected, role = Role.Checkbox, onValueChange = { onClick() })
+                else Modifier.selectable(selected = selected, role = Role.Tab, onClick = onClick),
+            )
             .padding(horizontal = 14.dp, vertical = 8.dp),
         color = fg,
         fontWeight = FontWeight.SemiBold,
@@ -248,7 +225,7 @@ private fun TitleSectionCard(
             }
             if (canExpand) {
                 Text(
-                    if (expanded) "접기 ▲" else "더보기 (20위까지) ▼",
+                    if (expanded) "접기 ▲" else "더보기 (최대 20명) ▼",
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(onClick = onToggle)
@@ -319,15 +296,14 @@ private fun TitlePlayerRow(
             Text(p.team, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (p.playerCode.isNotBlank()) {
-            Icon(
-                imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.Star,
-                contentDescription = "즐겨찾기",
-                tint = if (isFavorite) LotteGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .size(22.dp)
-                    .clickable(onClick = onToggleFavorite),
-            )
-            Spacer(Modifier.width(8.dp))
+            IconButton(onClick = onToggleFavorite) {
+                Icon(
+                    imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.Star,
+                    contentDescription = if (isFavorite) "${p.name} 즐겨찾기 해제" else "${p.name} 즐겨찾기 추가",
+                    tint = if (isFavorite) LotteGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
         Text(
             e.valueLabel,
@@ -338,39 +314,3 @@ private fun TitlePlayerRow(
         )
     }
 }
-
-private fun buildTitleRanks(pool: List<LeaderPlayer>, cat: TitleCategory): List<TitleRankEntry> {
-    val filtered = pool
-        .asSequence()
-        .filter { !cat.requireQualified || it.qualified }
-        .mapNotNull { p ->
-            val v = cat.valueOf(p) ?: return@mapNotNull null
-            p to v
-        }
-        .toList()
-        .let { list ->
-            if (cat.ascending) list.sortedBy { it.second } else list.sortedByDescending { it.second }
-        }
-
-    if (filtered.isEmpty()) return emptyList()
-
-    val out = ArrayList<TitleRankEntry>(filtered.size)
-    var prev: Double? = null
-    var rank = 0
-    filtered.forEachIndexed { index, (player, value) ->
-        val same = prev != null && abs(prev!! - value) < 1e-9
-        if (!same) rank = index + 1
-        prev = value
-        out += TitleRankEntry(rank = rank, player = player, valueLabel = cat.format(value))
-    }
-    return out
-}
-
-private fun formatRate(v: Double): String =
-    String.format(Locale.US, "%.3f", v)
-
-private fun formatOps(v: Double): String =
-    String.format(Locale.US, "%.3f", v)
-
-private fun formatEra(v: Double): String =
-    String.format(Locale.US, "%.2f", v)

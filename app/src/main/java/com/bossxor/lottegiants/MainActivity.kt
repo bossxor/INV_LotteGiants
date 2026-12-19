@@ -400,6 +400,7 @@ class MainActivity : ComponentActivity() {
                     onPlayerClick = { slot ->
                         vm.loadPlayerDetail(slot, viewingGame?.gameId ?: snapshot?.lotteGame?.gameId)
                     },
+                    onRosterPlayerClick = { slot -> vm.loadPlayerDetail(slot, null) },
                     onPitcherClick = { p -> vm.loadPitcherDetail(p) },
                     onLeaderPlayerClick = { p -> vm.loadPlayerFromLeader(p) },
                     onToggleFavorite = { code, name, team -> vm.toggleFavorite(code, name, team) },
@@ -579,6 +580,7 @@ private fun AppScaffold(
     favoritePlayers: List<com.bossxor.lottegiants.domain.FavoritePlayer>,
     favoriteStats: Map<String, com.bossxor.lottegiants.domain.PlayerDetail> = emptyMap(),
     onPlayerClick: (LineupSlot) -> Unit,
+    onRosterPlayerClick: (LineupSlot) -> Unit,
     onPitcherClick: (com.bossxor.lottegiants.domain.PitcherLine) -> Unit,
     onLeaderPlayerClick: (LeaderPlayer) -> Unit,
     onToggleFavorite: (String, String, String) -> Unit,
@@ -766,7 +768,7 @@ private fun AppScaffold(
                     teamName = teamCodeToName(overlayTeamCode).ifBlank { "롯데" },
                     onPlayerClick = { p ->
                         showPlayerSheet = true
-                        onPlayerClick(
+                        onRosterPlayerClick(
                             LineupSlot(
                                 batOrder = 0,
                                 name = p.name,
@@ -907,7 +909,7 @@ private fun AppScaffold(
                         },
                         onFavoriteClick = { fav ->
                             showPlayerSheet = true
-                            onPlayerClick(
+                            onRosterPlayerClick(
                                 LineupSlot(
                                     batOrder = 0,
                                     name = fav.name,
@@ -918,7 +920,7 @@ private fun AppScaffold(
                         },
                         onJerseyClick = { p ->
                             showPlayerSheet = true
-                            onPlayerClick(
+                            onRosterPlayerClick(
                                 LineupSlot(
                                     batOrder = 0,
                                     name = p.name,

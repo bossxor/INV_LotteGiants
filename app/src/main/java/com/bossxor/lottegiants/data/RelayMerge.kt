@@ -83,8 +83,21 @@ private const val RELAY_TAG = "GiantsRepo"
 
 internal data class RutaHighlightClip(val text: String, val url: String)
 
-internal fun LotteGameInfo.fillSuspendFromRelay(): LotteGameInfo =
-    withSuspendFilled(recentTexts.joinToString(" ") { it.text })
+private val RESUMED_PLAY = Regex("""(?:재개|속개)\s*(?:되었|됐|하였|했)""")
+private val NUMBERED_PITCH = Regex("""^\s*\d+\s*구\s*[:·-]?\s*(?:스트라이크|헛스윙|파울|타격|볼)""")
+
+internal fun LotteGameInfo.fillSuspendFromRelay(): LotteGameInfo {
+    // Relay history contains announcements from previous stoppages, even after another pitch.
+    // Sequence numbers, not list order, identify the current interruption.
+    val resumedAt = recentTexts.asSequence().filter {
+        RESUMED_PLAY.containsMatchIn(it.text) || NUMBERED_PITCH.containsMatchIn(it.text)
+    }.maxOfOrNull { it.seqno }
+    val currentDelay = recentTexts.asSequence()
+        .filter { (resumedAt == null || it.seqno > resumedAt) && isDelayText(it.text) }
+        .sortedByDescending { it.seqno }
+        .joinToString(" ") { it.text }
+    return withSuspendFilled(currentDelay)
+}
 
 internal fun extractRutaHighlight(obj: JsonObject): RutaHighlightClip {
     val data = obj["data"] as? JsonObject ?: obj
@@ -308,9 +321,21 @@ internal fun mergeRelayUnsafe(base: LotteGameInfo, relay: TextRelayData): LotteG
     val nextBatter = nextOrder?.let { battingOrder[it] }
 
     val inningScores = relay.inningScore
-    fun Map<String, String>.ordered(): List<String> =
-        entries.mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v } }
-            .sortedBy { it.first }.map { it.second }
+    // The scoreboard labels column i as inning i+1. Never compact sparse relay keys.
+    // Some score arrays start at zero; both teams in the same feed use the same origin.
+    val firstKey = if (inningScores?.let { "0" in it.home || "0" in it.away } == true) 0 else 1
+    fun mergeInnings(row: Map<String, String>?, official: List<String>): List<String> {
+        if (row.isNullOrEmpty()) return official
+        // This is an input-size guard, not a cap on the league's regulation innings.
+        val validKeys = firstKey until firstKey + 64
+        val cells = row.mapNotNull { (key, value) ->
+            val number = key.toIntOrNull()
+            if (number == null || number !in validKeys || value.isBlank()) null
+            else (number - firstKey) to value
+        }.toMap()
+        val last = cells.keys.maxOrNull() ?: return official
+        return List(maxOf(official.size, last + 1)) { i -> cells[i] ?: official.getOrNull(i) ?: "-" }
+    }
 
     val texts = relay.textRelays
         .flatMap { tr ->
@@ -435,10 +460,8 @@ internal fun mergeRelayUnsafe(base: LotteGameInfo, relay: TextRelayData): LotteG
         opponentBenchBatters = opponentBenchBatters,
         lottePitchers = lottePitchers,
         opponentPitchers = opponentPitchers,
-        lotteInningScores = (if (isHome) inningScores?.home else inningScores?.away)
-            ?.ordered().orEmpty().ifEmpty { base.lotteInningScores },
-        opponentInningScores = (if (isHome) inningScores?.away else inningScores?.home)
-            ?.ordered().orEmpty().ifEmpty { base.opponentInningScores },
+        lotteInningScores = mergeInnings(if (isHome) inningScores?.home else inningScores?.away, base.lotteInningScores),
+        opponentInningScores = mergeInnings(if (isHome) inningScores?.away else inningScores?.home, base.opponentInningScores),
         lotteHits = state?.run { if (isHome) homeHit else awayHit }?.toIntOrNull() ?: base.lotteHits,
         opponentHits = state?.run { if (isHome) awayHit else homeHit }?.toIntOrNull() ?: base.opponentHits,
         lotteErrors = state?.run { if (isHome) homeError else awayError }?.toIntOrNull() ?: base.lotteErrors,

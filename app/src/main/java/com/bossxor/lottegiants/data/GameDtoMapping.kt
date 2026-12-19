@@ -243,15 +243,18 @@ internal fun List<KboOfficialGame>.forKboDate(date: LocalDate): List<KboOfficial
 internal fun GameDto.delayBlob(): String =
     listOfNotNull(statusInfo, specialMatchInfo).joinToString(" ")
 
+private fun GameDto.hasFinalResult(): Boolean = statusCode == "RESULT" || statusNum == 4
+
+private fun GameDto.hasFinalCancellation(): Boolean = cancel ||
+    (statusInfo?.let { ("취소" in it || "순연" in it) && !isDelayText(it) } == true)
+
 internal fun GameDto.isSuspendedGame(): Boolean =
-    (suspended && !cancel) || isDelayText(delayBlob())
+    !hasFinalCancellation() && !hasFinalResult() && (suspended || isDelayText(delayBlob()))
 
 internal fun GameDto.status(): GameStatus = when {
+    hasFinalCancellation() -> GameStatus.CANCELED
+    hasFinalResult() -> GameStatus.ENDED
     isSuspendedGame() -> GameStatus.LIVE
-    cancel -> GameStatus.CANCELED
-    statusInfo?.contains("취소") == true && !isDelayText(statusInfo) -> GameStatus.CANCELED
-    statusInfo?.contains("순연") == true && !isDelayText(statusInfo) -> GameStatus.CANCELED
-    statusCode == "RESULT" || statusNum == 4 -> GameStatus.ENDED
     statusCode == "BEFORE" || statusNum == 1 -> GameStatus.BEFORE
     else -> GameStatus.LIVE
 }
@@ -269,7 +272,7 @@ internal fun GameDto.toMiniGame(kboCancelLabel: String? = null): MiniGame {
         ""
     }
     val blob = delayBlob()
-    val clock = parseResumeClock(blob)
+    val clock = if (delayed) parseResumeClock(blob) else ""
     val label = if (st == GameStatus.CANCELED) cancelDisplayLabel(reason.ifBlank { null }) else ""
     return MiniGame(
         gameId = gameId,
@@ -280,6 +283,7 @@ internal fun GameDto.toMiniGame(kboCancelLabel: String? = null): MiniGame {
         status = st,
         statusText = when {
             delayed -> suspendDisplayLabel(blob, clock)
+            st == GameStatus.ENDED && isDelayText(statusInfo) -> "종료"
             statusInfo?.isNotBlank() == true && st != GameStatus.CANCELED -> statusInfo!!
             st == GameStatus.BEFORE -> startTimeText()
             st == GameStatus.CANCELED -> label
@@ -316,7 +320,7 @@ internal fun GameDto.toLotteBase(
         .ifBlank { teamCodeToName(focus) }
     val delayed = isSuspendedGame()
     val blob = delayBlob()
-    val clock = parseResumeClock(blob)
+    val clock = if (delayed) parseResumeClock(blob) else ""
     val cancelReason = if (status() == GameStatus.CANCELED) {
         resolveCancelReason(kboCancelLabel?.takeIf { it.isNotBlank() } ?: statusInfo).orEmpty()
     } else {
@@ -339,6 +343,7 @@ internal fun GameDto.toLotteBase(
         statusText = when {
             delayed -> suspendDisplayLabel(blob, clock)
             status() == GameStatus.CANCELED -> cancelDisplayLabel(cancelReason)
+            status() == GameStatus.ENDED && isDelayText(statusInfo) -> "종료"
             else -> statusInfo.orEmpty()
         },
         cancelReason = cancelReason,
