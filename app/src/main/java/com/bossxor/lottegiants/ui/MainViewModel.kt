@@ -56,6 +56,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _standings = MutableStateFlow<List<TeamStanding>>(emptyList())
     val standings: StateFlow<List<TeamStanding>> = _standings.asStateFlow()
+    private val _standingsPhase = MutableStateFlow(GameLoadPhase.IDLE)
+    val standingsPhase: StateFlow<GameLoadPhase> = _standingsPhase.asStateFlow()
+    private var standingsJob: Job? = null
 
     private val _error = MutableStateFlow<String?>(null)
     val error: StateFlow<String?> = _error.asStateFlow()
@@ -72,7 +75,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val favoriteStats: StateFlow<Map<String, PlayerDetail>> = _favoriteStats.asStateFlow()
     private var favoriteStatsJob: Job? = null
 
-    private val calendarController = CalendarController(viewModelScope, repo, ::currentTeamCode) { _error.value = it }
+    private val calendarController = CalendarController(viewModelScope, repo, ::currentTeamCode)
+    val daySchedule: StateFlow<DayScheduleStatus> = calendarController.daySchedule.asStateFlow()
     private val _dayGames = calendarController.dayGames
     val dayGames: StateFlow<List<MiniGame>> = _dayGames.asStateFlow()
 
@@ -151,6 +155,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _viewingLoading = MutableStateFlow(false)
     val viewingLoading: StateFlow<Boolean> = _viewingLoading.asStateFlow()
+    private val _viewingFailedGameId = MutableStateFlow<String?>(null)
+    val viewingFailedGameId: StateFlow<String?> = _viewingFailedGameId.asStateFlow()
 
     private val _resultsTeamCode = MutableStateFlow("")
     val resultsTeamCode: StateFlow<String> = _resultsTeamCode.asStateFlow()
@@ -184,7 +190,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private var pollJob: Job? = null
     private var seasonJob: Job? = null
-    private var seasonFetchFailed = false
+    private val _seasonFailed = MutableStateFlow(false)
+    val seasonFailed: StateFlow<Boolean> = _seasonFailed.asStateFlow()
     private var seasonLoadedYear: Int? = null
     private var seasonRequestedYear: Int? = null
 
@@ -299,12 +306,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun refreshStandings() {
-        viewModelScope.launch {
+        if (standingsJob?.isActive == true) return
+        _standingsPhase.value = GameLoadPhase.LOADING
+        standingsJob = viewModelScope.launch {
             _isRefreshing.value = true
             try {
-                runCatching { repo.fetchStandings() }
-                    .onSuccess { _standings.value = it }
-                    .onFailure { _error.value = it.message }
+                try {
+                    _standings.value = repo.fetchStandings()
+                    _standingsPhase.value = GameLoadPhase.READY
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _standingsPhase.value = GameLoadPhase.FAILED
+                }
                 runCatching { repo.fetchLotteTeamCard() }.onSuccess { _teamCard.value = it }
                 runCatching { repo.fetchLeaders(false) }
                     .onSuccess { _batterLeaders.value = it }
@@ -444,18 +458,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewingGeneration = generation
         viewingGameId = gameId
         _viewingGame.value = null
+        _viewingFailedGameId.value = null
         relayRequests.reset()
         viewModelScope.launch {
             _viewingLoading.value = true
             try {
-                val fetched = runCatching { repo.fetchGameDetail(gameId) }.getOrNull()
+                val fetched = try {
+                    repo.fetchGameDetail(gameId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
                 if (viewingGeneration !== generation || viewingGameId != gameId) return@launch
                 if (fetched != null) {
                     _viewingGame.value = fetched
-                    _error.value = null
-                } else if (_viewingGame.value == null) {
+                } else {
                     viewingGameId = null
-                    _error.value = "경기를 불러오지 못했습니다."
+                    _viewingFailedGameId.value = gameId
                 }
             } finally {
                 if (viewingGeneration === generation) _viewingLoading.value = false
@@ -468,14 +488,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewingGameId = null
         _viewingGame.value = null
         _viewingLoading.value = false
+        _viewingFailedGameId.value = null
         relayRequests.reset()
     }
 
     private fun relayTarget(gameId: String): RelayTarget? {
         if (gameId.isBlank()) return null
         if (viewingGameId != null) {
+            // The open request owns the overlay; its returned relay ID may be canonicalized
+            // from a raw KBO request ID. Open/back clear the card and reset relay generations.
             return RelayTarget(gameId, RelaySlot.OVERLAY)
-                .takeIf { viewingGameId == gameId && _viewingGame.value?.gameId == gameId }
+                .takeIf { _viewingGame.value?.gameId == gameId }
         }
         val snapshot = _snapshot.value ?: return null
         return when (gameId) {
@@ -543,10 +566,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             backToLotte()
             return
         }
+        // The initial detail request owns the screen until it succeeds, fails or is canceled.
+        if (_viewingLoading.value) return
         val existing = _viewingGame.value
-        if (existing != null && existing.gameId == id &&
-            (existing.status == GameStatus.ENDED || existing.status == GameStatus.CANCELED)
-        ) {
+        if (existing != null && (existing.status == GameStatus.ENDED || existing.status == GameStatus.CANCELED)) {
             return
         }
         runCatching { repo.fetchGameDetail(id) }.onSuccess { g ->
@@ -577,14 +600,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun ensureSeasonGames() = ensureSeasonGames(force = false)
+    fun refreshSeasonGames() = ensureSeasonGames(force = true)
 
     private fun ensureSeasonGames(force: Boolean) {
         val year = kboToday().let { if (it.monthValue < 3) it.year - 1 else it.year }
         if (seasonJob?.isActive == true && seasonRequestedYear == year) return
-        if (!force && seasonLoadedYear == year && _seasonGames.value.isNotEmpty() && !seasonFetchFailed) return
+        if (!force && seasonLoadedYear == year && _seasonGames.value.isNotEmpty() && !_seasonFailed.value) return
         seasonRequestedYear = year
         seasonJob?.cancel()
         if (seasonLoadedYear != year) _seasonGames.value = emptyList()
+        _seasonFailed.value = false
         seasonJob = viewModelScope.launch {
             _seasonLoading.value = true
             try {
@@ -592,14 +617,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 if (seasonRequestedYear == year && isActive) {
                     _seasonGames.value = games
                     seasonLoadedYear = year
-                    seasonFetchFailed = false
+                    _seasonFailed.value = false
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (seasonRequestedYear == year) {
-                    seasonFetchFailed = true
-                    _error.value = e.message ?: "시즌 일정을 불러오지 못했습니다."
+                    _seasonFailed.value = true
                 }
             } finally {
                 if (seasonRequestedYear == year) _seasonLoading.value = false

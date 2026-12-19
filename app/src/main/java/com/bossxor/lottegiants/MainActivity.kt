@@ -22,13 +22,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
@@ -60,6 +63,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -83,9 +87,12 @@ import com.bossxor.lottegiants.domain.ThemeMode
 import com.bossxor.lottegiants.domain.inningLabel
 import com.bossxor.lottegiants.live.LiveScoreService
 import com.bossxor.lottegiants.live.NotificationHelper
+import com.bossxor.lottegiants.ui.DayScheduleStatus
+import com.bossxor.lottegiants.ui.GameLoadPhase
 import com.bossxor.lottegiants.ui.LotteGiantsTheme
 import com.bossxor.lottegiants.ui.LotteRed
 import com.bossxor.lottegiants.ui.MainViewModel
+import com.bossxor.lottegiants.ui.resolveHomeOpenRequest
 import com.bossxor.lottegiants.ui.UpdateLifecycleGate
 import com.bossxor.lottegiants.ui.screens.EntryBoardScreen
 import com.bossxor.lottegiants.ui.screens.LeadersScreen
@@ -110,6 +117,7 @@ class MainActivity : ComponentActivity() {
     private val openGameIdExtra = mutableStateOf<String?>(null)
     private val openDetailTabExtra = mutableStateOf<String?>(null)
     private val openTabNonce = mutableIntStateOf(0)
+    private var consumedDetailFocusNonce = -1
 
     private val notificationGuide = NotificationPermissionGuide()
 
@@ -129,7 +137,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        applyOpenIntent(intent)
+        openTabNonce.intValue = savedInstanceState?.getInt(STATE_OPEN_TAB_NONCE) ?: 0
+        consumedDetailFocusNonce = savedInstanceState?.getInt(STATE_DETAIL_FOCUS_NONCE, -1) ?: -1
+        applyOpenIntent(intent, advanceGeneration = savedInstanceState == null)
 
         setContent {
             val themeMode by vm.themeMode.collectAsStateWithLifecycle()
@@ -141,6 +151,7 @@ class MainActivity : ComponentActivity() {
                 val refreshError by vm.refreshError.collectAsStateWithLifecycle()
                 val dayGames by vm.dayGames.collectAsStateWithLifecycle()
                 val dayGamesLoading by vm.dayGamesLoading.collectAsStateWithLifecycle()
+                val daySchedule by vm.daySchedule.collectAsStateWithLifecycle()
                 val selectedDate by vm.selectedDate.collectAsStateWithLifecycle()
                 val secondsUntilRefresh by vm.secondsUntilRefresh.collectAsStateWithLifecycle()
                 val isRefreshing by vm.isRefreshing.collectAsStateWithLifecycle()
@@ -163,9 +174,12 @@ class MainActivity : ComponentActivity() {
                 val favoriteStats by vm.favoriteStats.collectAsStateWithLifecycle()
                 val viewingGame by vm.viewingGame.collectAsStateWithLifecycle()
                 val viewingLoading by vm.viewingLoading.collectAsStateWithLifecycle()
+                val viewingFailedGameId by vm.viewingFailedGameId.collectAsStateWithLifecycle()
                 val resultsTeamCode by vm.resultsTeamCode.collectAsStateWithLifecycle()
                 val seasonGames by vm.seasonGames.collectAsStateWithLifecycle()
                 val seasonLoading by vm.seasonLoading.collectAsStateWithLifecycle()
+                val seasonFailed by vm.seasonFailed.collectAsStateWithLifecycle()
+                val standingsPhase by vm.standingsPhase.collectAsStateWithLifecycle()
                 val jerseyPlayers by vm.jerseyPlayers.collectAsStateWithLifecycle()
                 val jerseyLoading by vm.jerseyLoading.collectAsStateWithLifecycle()
                 val playersTeamCode by vm.playersTeamCode.collectAsStateWithLifecycle()
@@ -334,6 +348,12 @@ class MainActivity : ComponentActivity() {
                     openEntryNonce = openTabNonce.intValue,
                     openGameId = openGameIdExtra.value,
                     openDetailTab = openDetailTabExtra.value,
+                    onDetailFocusConsumed = { nonce ->
+                        if (nonce == openTabNonce.intValue) {
+                            consumedDetailFocusNonce = nonce
+                            openDetailTabExtra.value = null
+                        }
+                    },
                     snapshot = snapshot,
                     standings = standings,
                     error = error,
@@ -346,6 +366,7 @@ class MainActivity : ComponentActivity() {
                     loading = snapshot == null && error == null && refreshError == null,
                     dayGames = dayGames,
                     dayGamesLoading = dayGamesLoading,
+                    daySchedule = daySchedule,
                     selectedDate = selectedDate,
                     onSelectDate = vm::selectDate,
                     secondsUntilRefresh = secondsUntilRefresh,
@@ -386,6 +407,7 @@ class MainActivity : ComponentActivity() {
                     onSelectLiveGame = vm::selectLiveGame,
                     viewingGame = viewingGame,
                     viewingLoading = viewingLoading,
+                    viewingFailedGameId = viewingFailedGameId,
                     onOpenGame = vm::openGame,
                     onBackToLotte = vm::backToLotte,
                     onNeedFullRelay = vm::ensureFullRelay,
@@ -394,6 +416,9 @@ class MainActivity : ComponentActivity() {
                     onSelectResultsTeam = vm::setResultsTeam,
                     seasonGames = seasonGames,
                     seasonLoading = seasonLoading,
+                    seasonFailed = seasonFailed,
+                    onRetrySeason = vm::refreshSeasonGames,
+                    standingsPhase = standingsPhase,
                     onNeedSeasonGames = vm::ensureSeasonGames,
                     onNeedStandingsTab = vm::ensureStandingsTab,
                     onNeedResultsTab = vm::ensureResultsTab,
@@ -422,12 +447,18 @@ class MainActivity : ComponentActivity() {
         applyOpenIntent(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_OPEN_TAB_NONCE, openTabNonce.intValue)
+        outState.putInt(STATE_DETAIL_FOCUS_NONCE, consumedDetailFocusNonce)
+    }
+
     override fun onStop() {
         super.onStop()
         LauncherIcon.applyPending(this)
     }
 
-    private fun applyOpenIntent(intent: Intent?) {
+    private fun applyOpenIntent(intent: Intent?, advanceGeneration: Boolean = true) {
         var tab = intent?.getStringExtra(EXTRA_OPEN_TAB)
         var gameId = intent?.getStringExtra(EXTRA_GAME_ID)
         var detail = intent?.getStringExtra(EXTRA_DETAIL_TAB)
@@ -457,12 +488,12 @@ class MainActivity : ComponentActivity() {
         }
         openTabExtra.value = tab
         openGameIdExtra.value = gameId
-        openDetailTabExtra.value = detail
         val meaningful = !tab.isNullOrBlank() ||
             !gameId.isNullOrBlank() ||
             !detail.isNullOrBlank() ||
             data?.scheme == "sajik"
-        if (meaningful) openTabNonce.intValue++
+        if (meaningful && advanceGeneration) openTabNonce.intValue++
+        openDetailTabExtra.value = detail.takeUnless { openTabNonce.intValue == consumedDetailFocusNonce }
     }
 
     private fun handleNotificationGuideChoice(choice: NotificationGuideChoice) {
@@ -479,6 +510,8 @@ class MainActivity : ComponentActivity() {
     }
 
     companion object {
+        private const val STATE_OPEN_TAB_NONCE = "home_open_tab_nonce"
+        private const val STATE_DETAIL_FOCUS_NONCE = "home_detail_focus_nonce"
         const val EXTRA_OPEN_TAB = "open_tab"
         const val EXTRA_GAME_ID = "game_id"
         const val EXTRA_DETAIL_TAB = "detail_tab"
@@ -503,6 +536,7 @@ private fun AppScaffold(
     openEntryNonce: Int,
     openGameId: String? = null,
     openDetailTab: String? = null,
+    onDetailFocusConsumed: (Int) -> Unit,
     snapshot: com.bossxor.lottegiants.domain.LiveSnapshot?,
     standings: List<com.bossxor.lottegiants.domain.TeamStanding>,
     error: String?,
@@ -513,6 +547,7 @@ private fun AppScaffold(
     loading: Boolean,
     dayGames: List<com.bossxor.lottegiants.domain.MiniGame>,
     dayGamesLoading: Boolean,
+    daySchedule: DayScheduleStatus,
     selectedDate: java.time.LocalDate,
     onSelectDate: (java.time.LocalDate) -> Unit,
     secondsUntilRefresh: Int,
@@ -551,6 +586,7 @@ private fun AppScaffold(
     onSelectLiveGame: (String) -> Unit,
     viewingGame: LotteGameInfo?,
     viewingLoading: Boolean,
+    viewingFailedGameId: String?,
     onOpenGame: (String) -> Unit,
     onBackToLotte: () -> Unit,
     onNeedFullRelay: (String) -> Unit,
@@ -559,6 +595,9 @@ private fun AppScaffold(
     onSelectResultsTeam: (String) -> Unit,
     seasonGames: List<com.bossxor.lottegiants.domain.MiniGame>,
     seasonLoading: Boolean,
+    seasonFailed: Boolean,
+    onRetrySeason: () -> Unit,
+    standingsPhase: GameLoadPhase,
     onNeedSeasonGames: () -> Unit,
     onNeedStandingsTab: () -> Unit,
     onNeedResultsTab: () -> Unit,
@@ -581,8 +620,9 @@ private fun AppScaffold(
     val scope = rememberCoroutineScope()
     val store = remember { GiantsRepository.get(context).store }
     var tab by rememberSaveable { mutableIntStateOf(initialTab) }
-    var returnTab by remember { mutableIntStateOf(-1) }
-    var overlay by remember { mutableStateOf(if (openEntry) Overlay.EntryBoard else Overlay.None) }
+    var returnTab by rememberSaveable { mutableIntStateOf(-1) }
+    var overlay by rememberSaveable { mutableStateOf(if (openEntry) Overlay.EntryBoard else Overlay.None) }
+    var handledOpenNonce by rememberSaveable { mutableIntStateOf(0) }
     var showPlayerSheet by remember { mutableStateOf(false) }
     var lastBackAt by remember { mutableLongStateOf(0L) }
     var showOnboarding by rememberSaveable { mutableStateOf(false) }
@@ -593,25 +633,26 @@ private fun AppScaffold(
             showOnboarding = true
         }
     }
-    LaunchedEffect(initialTab) {
-        tab = initialTab
-        when (initialTab) {
+    LaunchedEffect(tab) {
+        when (tab) {
             1 -> onNeedResultsTab()
             2 -> onNeedPlayersTab()
             3 -> onNeedStandingsTab()
         }
     }
     LaunchedEffect(openEntryNonce) {
-        if (openEntryNonce == 0) return@LaunchedEffect
-        if (openEntry) {
+        val request = resolveHomeOpenRequest(openEntryNonce, handledOpenNonce, initialTab, openEntry, openGameId)
+            ?: return@LaunchedEffect
+        handledOpenNonce = request.generation
+        if (request.openEntry) {
             overlay = Overlay.EntryBoard
             onOpenEntrySmart()
             return@LaunchedEffect
         }
         overlay = Overlay.None
-        tab = initialTab
-        val id = openGameId?.trim().orEmpty()
-        if (id.isNotBlank()) onOpenGame(id)
+        returnTab = -1
+        tab = request.tab
+        request.gameId?.let(onOpenGame)
     }
 
     BackHandler {
@@ -621,12 +662,16 @@ private fun AppScaffold(
                 onClearPlayer()
             }
             overlay != Overlay.None -> overlay = Overlay.None
-            viewingGame != null || viewingLoading -> {
+            viewingGame != null || viewingLoading || viewingFailedGameId != null -> {
                 onBackToLotte()
                 if (returnTab >= 0) {
                     tab = returnTab
                     returnTab = -1
                 }
+            }
+            tab == 0 && returnTab >= 0 -> {
+                tab = returnTab
+                returnTab = -1
             }
             tab != 0 -> tab = 0
             else -> {
@@ -665,6 +710,7 @@ private fun AppScaffold(
                 Text(
                     "알림 없이도 점수와 경기 정보를 볼 수 있습니다. 경기 알림은 선택 사항입니다.\n\n" +
                         "응원팀과 알림은 나중에 설정에서 바꿀 수 있고, 홈 화면 위젯도 필요할 때 추가할 수 있습니다.",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
             confirmButton = {
@@ -687,16 +733,12 @@ private fun AppScaffold(
                 CompactBottomBar(
                     selectedTab = tab,
                     onSelectTab = { index ->
+                        if (index != tab) returnTab = -1
                         if (index == 0) {
                             returnTab = -1
                             onBackToLotte()
                         }
                         tab = index
-                        when (index) {
-                            1 -> onNeedResultsTab()
-                            2 -> onNeedPlayersTab()
-                            3 -> onNeedStandingsTab()
-                        }
                     },
                 )
             }
@@ -804,6 +846,7 @@ private fun AppScaffold(
                         onSelectLiveGame = onSelectLiveGame,
                         viewingGame = viewingGame,
                         viewingLoading = viewingLoading,
+                        viewingFailedGameId = viewingFailedGameId,
                         onOpenGame = onOpenGame,
                         onBackToLotte = {
                             onBackToLotte()
@@ -814,12 +857,15 @@ private fun AppScaffold(
                         },
                         onNeedFullRelay = onNeedFullRelay,
                         initialDetailTab = openDetailTab,
+                        detailFocusGameId = openGameId,
+                        onDetailFocusConsumed = onDetailFocusConsumed,
                         focusNonce = openEntryNonce,
                     )
                     1 -> ResultsScreen(
                         selectedDate = selectedDate,
                         games = dayGames,
                         loading = dayGamesLoading,
+                        daySchedule = daySchedule,
                         onSelectDate = onSelectDate,
                         calendarMonth = calendarMonth,
                         monthGames = monthGames,
@@ -837,6 +883,8 @@ private fun AppScaffold(
                         myTeamCode = myTeamCode,
                         seasonGames = seasonGames,
                         seasonLoading = seasonLoading,
+                        seasonFailed = seasonFailed,
+                        onRetrySeason = onRetrySeason,
                     )
                     2 -> PlayersScreen(
                         favoritePlayers = favoritePlayers,
@@ -882,6 +930,7 @@ private fun AppScaffold(
                     )
                     3 -> StandingsScreen(
                         standings = standings,
+                        loadPhase = standingsPhase,
                         teamCard = teamCard,
                         batterLeaders = batterLeaders,
                         pitcherLeaders = pitcherLeaders,
@@ -967,6 +1016,7 @@ private fun CompactBottomBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
                     Column(
                         Modifier
                             .weight(1f)
+                            .heightIn(min = 48.dp)
                             .selectable(
                                 selected = selected,
                                 role = Role.Tab,
@@ -986,6 +1036,7 @@ private fun CompactBottomBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
                         Text(
                             item.label,
                             fontSize = 10.sp,
+                            textAlign = TextAlign.Center,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             color = tint,
                         )

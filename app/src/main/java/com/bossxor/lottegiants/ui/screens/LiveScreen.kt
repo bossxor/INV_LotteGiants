@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,13 +52,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -108,11 +114,12 @@ import com.bossxor.lottegiants.ui.heroGradient
 import com.bossxor.lottegiants.ui.heroLeadScoreColor
 import com.bossxor.lottegiants.ui.heroOnColor
 import com.bossxor.lottegiants.ui.isAppDark
+import com.bossxor.lottegiants.ui.pendingDetailFocusMatches
 
 private val DETAIL_TABS = listOf("프리뷰", "라인업", "요약", "중계", "기록")
 
 /** 상단에 고정되는 탭 줄 높이 (스티키 헤더). */
-private val DETAIL_TAB_ROW_HEIGHT = 44.dp
+private val DETAIL_TAB_ROW_HEIGHT = 48.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -137,13 +144,17 @@ fun LiveScreen(
     onSelectLiveGame: (String) -> Unit = {},
     viewingGame: LotteGameInfo? = null,
     viewingLoading: Boolean = false,
+    viewingFailedGameId: String? = null,
     onOpenGame: (String) -> Unit = {},
     onBackToLotte: () -> Unit = {},
     onNeedFullRelay: (String) -> Unit = {},
     initialDetailTab: String? = null,
     focusNonce: Int = 0,
+    detailFocusGameId: String? = null,
+    onDetailFocusConsumed: (Int) -> Unit = {},
 ) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(detailTabIndex(initialDetailTab)) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var appliedFocusNonce by rememberSaveable { mutableIntStateOf(Int.MIN_VALUE) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     // 탭 내용이 짧아도 한 화면을 채우게 해서, 어떤 탭에서든 스크롤로 히어로를 접을 수 있게 한다.
@@ -175,11 +186,12 @@ fun LiveScreen(
     val showOffDayHero = offDay &&
         (snapshot?.lastLotteGame != null || snapshot?.nextLotteGame != null)
     val showHero = viewingOther || lotteNow != null
-    val showSpinner = (loading && snapshot == null && viewingGame == null) ||
-        (viewingLoading && viewingGame == null)
+    val showSpinner = viewingFailedGameId == null && (
+        (loading && snapshot == null && viewingGame == null) || (viewingLoading && viewingGame == null)
+    )
 
-    LaunchedEffect(selectedTab, game?.gameId) {
-        if (selectedTab == 3) {
+    LaunchedEffect(selectedTab, game?.gameId, showSpinner, viewingFailedGameId) {
+        if (selectedTab == 3 && !showSpinner && viewingFailedGameId == null) {
             val id = game?.gameId.orEmpty()
             if (id.isNotBlank()) onNeedFullRelay(id)
         }
@@ -187,27 +199,56 @@ fun LiveScreen(
 
     LaunchedEffect(snapshot?.lotteGame?.gameId, snapshot?.lotteGame?.gameDate, snapshot?.lotteGame?.status) {
         val stale = snapshot?.lotteGame?.takeUnless { it.belongsToKboToday() }
-        if (stale != null && viewingGame == null) onRefresh()
+        if (stale != null && viewingGame == null && viewingFailedGameId == null) onRefresh()
     }
 
-    LaunchedEffect(initialDetailTab, focusNonce, showSpinner, game?.gameId) {
-        if (focusNonce == 0 && initialDetailTab.isNullOrBlank()) return@LaunchedEffect
-        val idx = detailTabIndex(initialDetailTab)
-        selectedTab = idx
-        if (idx > 0 && !showSpinner && game != null) {
-            listState.animateScrollToItem(2)
+    LaunchedEffect(initialDetailTab, focusNonce, detailFocusGameId, showSpinner, viewingFailedGameId, game?.gameId) {
+        if (appliedFocusNonce == focusNonce || !pendingDetailFocusMatches(
+                initialDetailTab,
+                detailFocusGameId,
+                game?.gameId,
+                game?.gameDate,
+                ready = !showSpinner && viewingFailedGameId == null,
+            )
+        ) return@LaunchedEffect
+        val index = detailTabIndex(initialDetailTab)
+        selectedTab = index
+        appliedFocusNonce = focusNonce
+        onDetailFocusConsumed(focusNonce)
+        if (index > 0) {
+            scope.launch {
+                snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 2 }
+                if (selectedTab == index) listState.animateScrollToItem(2)
+            }
         }
     }
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
-        onRefresh = onRefresh,
+        onRefresh = { if (viewingFailedGameId != null) onOpenGame(viewingFailedGameId) else onRefresh() },
         modifier = Modifier.fillMaxSize(),
     ) {
         when {
+            viewingFailedGameId != null -> {
+                Column(
+                    Modifier.fillMaxSize().padding(horizontal = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    EmptyRetry(message = "경기 상세를 불러오지 못했습니다.", onRetry = { onOpenGame(viewingFailedGameId) })
+                    TextButton(onClick = onBackToLotte) { Text("뒤로") }
+                }
+            }
             showSpinner -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
                     CircularProgressIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text(if (viewingLoading) "경기 상세를 불러오는 중" else "경기 정보를 불러오는 중")
+                    if (viewingLoading) TextButton(onClick = onBackToLotte) { Text("뒤로") }
                 }
             }
             game != null -> {
@@ -323,20 +364,23 @@ fun LiveScreen(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
+                                    .padding(horizontal = 16.dp)
+                                    .selectableGroup(),
                             ) {
                                 DETAIL_TABS.forEachIndexed { i, label ->
                                     val selected = selectedTab == i
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clickable {
+                                            .heightIn(min = DETAIL_TAB_ROW_HEIGHT)
+                                            .selectable(selected = selected, role = Role.Tab) {
                                                 selectedTab = i
                                                 // 히어로·퀵링크를 밀어 올리고 탭 줄을 상단에 고정
                                                 scope.launch { listState.animateScrollToItem(2) }
                                             }
                                             .padding(top = 6.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Bottom,
                                     ) {
                                         Text(
                                             label,
@@ -344,6 +388,7 @@ fun LiveScreen(
                                             else MaterialTheme.colorScheme.onSurfaceVariant,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             fontSize = 13.sp,
+                                            textAlign = TextAlign.Center,
                                         )
                                         Spacer(Modifier.height(8.dp))
                                         Box(
