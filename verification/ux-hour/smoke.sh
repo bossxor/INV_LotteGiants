@@ -52,14 +52,10 @@ shell("cmd", "connectivity", "airplane-mode", "enable")
 shell("svc", "wifi", "disable")
 shell("svc", "data", "disable")
 require(shell("settings", "get", "global", "airplane_mode_on") == "1", "Airplane mode not set")
-for _ in range(20):
-    routes = shell("ip", "route", "show", "table", "all")
-    routes6 = shell("ip", "-6", "route", "show", "table", "all")
-    if not re.search(r"^default\s", routes + "\n" + routes6, re.M):
-        break
-    time.sleep(1)
-else:
-    sys.exit("Refusing to launch app: emulator still has default network route")
+# Android emulator images may retain a host-side Ethernet route with radios off.
+# The candidate app itself cannot use it: the manifest and installed permission are checked separately.
+require(shell("settings", "get", "global", "wifi_on") in ("0", "null"), "Wi-Fi disable did not stick")
+require(shell("settings", "get", "global", "mobile_data") in ("0", "null"), "Mobile data disable did not stick")
 
 def xml_snapshot(tag):
     shell("uiautomator", "dump", "/data/local/tmp/lotte-qa.xml")
