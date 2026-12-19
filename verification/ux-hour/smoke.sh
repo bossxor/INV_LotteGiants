@@ -68,6 +68,56 @@ require(wifi in ("0", "null"), "Wi-Fi disable did not stick")
 print("Isolation fixture: airplane enabled; Wi-Fi disabled; mobile data disable issued; nominal flag off=" +
       str(mobile in ("0", "null")), flush=True)
 
+def app_liveness(stage):
+    alive = bool(shell("pidof", package, check=False))
+    activities = shell("dumpsys", "activity", "activities", check=False)
+    resumed = [line for line in activities.splitlines()
+               if "mResumedActivity" in line or "topResumedActivity" in line]
+    own_resumed = any(package + "/" in line for line in resumed)
+    exits = shell("dumpsys", "activity", "exit-info", package, check=False)
+    reasons = re.findall(r"\breason=\d+\s*\(([A-Z_ ]+)\)", exits, re.I)[:4]
+    # Debug fixture's own crash ledger, never print exception messages or raw logcat.
+    raw = shell("run-as", package, "cat", "shared_prefs/crash_guard.xml", check=False)
+    exception = "none"
+    top = "none"
+    if raw:
+        try:
+            crash = ET.fromstring(raw)
+            msg = crash.findtext("./string[@name='last_crash_msg']", "")
+            stack = crash.findtext("./string[@name='last_crash_stack']", "")
+            matched = re.match(r"^([A-Za-z][A-Za-z0-9_]*)\s*:", msg)
+            if matched:
+                exception = matched.group(1)
+            frame = re.match(r"^([A-Za-z0-9_.$<>-]+:[0-9]+)", stack)
+            if frame:
+                top = frame.group(1)
+        except ET.ParseError:
+            pass
+    if exception == "none":
+        # Restrict reads to the AndroidRuntime crash buffer tag; only summarize the exact app PID.
+        crash_log = shell("logcat", "-b", "crash", "-d", "-v", "brief", "-s", "AndroidRuntime:E", check=False)
+        app_pid = None
+        for line in crash_log.splitlines():
+            entry = re.match(r"^E/AndroidRuntime\(\s*(\d+)\):\s*(.*)$", line)
+            if not entry:
+                continue
+            pid, msg = entry.groups()
+            if msg.startswith("Process: "):
+                owner = re.match(r"^Process:\s*([^,\s]+),\s*PID:", msg)
+                app_pid = pid if owner and owner.group(1) == package else None
+                if app_pid:
+                    exception, top = "identified-process-crash", "none"
+                continue
+            if pid != app_pid:
+                continue
+            error = re.match(r"^(?:Caused by:\s*)?(?:(?:[A-Za-z_$][\w$]*\.)*)([A-Za-z_$][\w$]*(?:Exception|Error))\b", msg)
+            frame = re.search(r"\bat (com\.bossxor\.lottegiants\.[A-Za-z0-9_.$<>-]+)\([A-Za-z0-9_.$-]+:(\d+)\)", msg)
+            if error and (exception == "identified-process-crash" or msg.startswith("Caused by:")):
+                exception = error.group(1)
+            if frame and top == "none":
+                top = f"{frame.group(1)}:{frame.group(2)}"
+    print(f"App liveness {stage}: process={alive}; resumed={own_resumed}; exit={reasons}; crash={exception}; frame={top}", flush=True)
+
 def xml_snapshot(tag):
     shell("uiautomator", "dump", "/data/local/tmp/lotte-qa.xml")
     xml = shell("cat", "/data/local/tmp/lotte-qa.xml")
@@ -93,6 +143,7 @@ def wait_xml(tag, predicate, timeout=30):
         present = [label for label in expected if find(last, label)]
         selected = [label for label in expected if selected_node(last, label) is not None]
         print(f"UI diagnostic {tag}: rotation={last.get('rotation')}; known labels={present}; selected={selected}", flush=True)
+    app_liveness(tag)
     raise AssertionError("Timed out: " + tag)
 def rect(node):
     values = list(map(int, re.findall(r"-?\d+", node.get("bounds", ""))))
@@ -139,7 +190,10 @@ try:
     require("android.permission.INTERNET" not in shell("dumpsys", "package", package), "Installed APK has INTERNET permission")
     require(not permission_granted(), "Unexpected notification permission before cold launch")
     launch = shell("am", "start", "-W", "--user", "0", "-n", package + "/.MainActivity")
-    require("Error" not in launch, launch)
+    require("Error" not in launch, "am start reported an error")
+    for line in launch.splitlines():
+        if re.fullmatch(r"(?:Status|LaunchState): [A-Za-z_]+|(?:TotalTime|WaitTime): \d+", line):
+            print("Start: " + line, flush=True)
     first = wait_xml("01-guide-320dp-font200", lambda x: find(x, "점수 먼저 보기") and no_system_permission(x))
     require(find(first, "알림 허용"), "Optional allow action is missing")
     tap(find(first, "점수 먼저 보기")[0])
