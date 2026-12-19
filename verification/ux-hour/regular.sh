@@ -185,7 +185,7 @@ def selected_node(root, label, radio=False):
     parents = {child: parent for parent in root.iter() for child in parent}
     for item in find(root, label):
         while item is not None and item.tag == "node":
-            if item.get("clickable") == "true" and (
+            if (item.get("focusable") == "true" or item.get("clickable") == "true") and (
                 item.get("selected") == "true" or
                 (radio and item.get("checkable") == "true" and item.get("checked") == "true")
             ):

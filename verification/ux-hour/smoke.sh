@@ -185,7 +185,7 @@ def selected_node(root, label):
     parents = {child: parent for parent in root.iter() for child in parent}
     for item in find(root, label):
         while item is not None and item.tag == "node":
-            if item.get("selected") == "true" and item.get("clickable") == "true":
+            if item.get("selected") == "true" and (item.get("focusable") == "true" or item.get("clickable") == "true"):
                 return item
             item = parents.get(item)
     return None
