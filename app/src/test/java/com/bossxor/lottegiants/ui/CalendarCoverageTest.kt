@@ -61,4 +61,23 @@ class CalendarCoverageTest {
         assertEquals(GameLoadPhase.FAILED, controller.monthSchedule.value.phase)
         assertTrue(controller.monthSchedule.value.games.isEmpty())
     }
+    @Test fun partialMonthRetainsOnlyOldRowsWhoseDatesWereNotVerified() = runBlocking {
+        val unverifiedDay = july.atDay(1)
+        val verifiedDay = july.atDay(2)
+        val known = game(july)
+        val oldGameOnVerifiedDay = known.copy(gameId = "removed", gameDate = verifiedDay.toString())
+        val newGame = known.copy(gameId = "new", gameDate = july.atDay(3).toString())
+        var next = ScheduleCoverage(listOf(known, oldGameOnVerifiedDay), emptySet())
+        val controller = CalendarController(this, { _, _ -> emptyList() }, { next }) { "LT" }
+
+        controller.loadMonth(july).join()
+        next = ScheduleCoverage(listOf(newGame), setOf(unverifiedDay))
+        controller.loadMonth(july).join()
+        assertEquals(setOf(known, newGame), controller.monthSchedule.value.games.toSet())
+        assertEquals(1, controller.monthSchedule.value.unverifiedDays)
+
+        next = ScheduleCoverage(emptyList(), emptySet())
+        controller.loadMonth(july).join()
+        assertTrue(controller.monthSchedule.value.games.isEmpty())
+    }
 }

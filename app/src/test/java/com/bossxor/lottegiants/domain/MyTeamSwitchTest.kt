@@ -31,9 +31,8 @@ class MyTeamSwitchTest {
         val jamsil = resolveStadiumCoord("", "잠실")
         assertEquals("잠실", jamsil.name)
         assertTrue(jamsil.lat > 37)
-        val unknown = resolveStadiumCoord("없는구장", "사직")
-        assertEquals("없는구장", unknown.name)
-        assertEquals(35.1941, unknown.lat, 0.001)
+        val unknown = runCatching { resolveStadiumCoord("없는구장", "사직") }
+        assertTrue(unknown.isFailure)
     }
 
     @Test

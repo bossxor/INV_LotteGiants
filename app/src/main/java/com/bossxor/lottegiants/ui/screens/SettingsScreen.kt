@@ -71,6 +71,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
+import androidx.activity.compose.LocalActivity
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.bossxor.lottegiants.BuildConfig
 import com.bossxor.lottegiants.data.GiantsRepository
 import com.bossxor.lottegiants.data.NotificationType
@@ -107,6 +110,11 @@ import kotlinx.coroutines.withContext
 private const val MAX_SETTINGS_BACKUP_BYTES = 2 * 1024 * 1024
 private class SettingsBackupTooLarge : java.io.IOException()
 
+/** Keep the decoded backup out of the saved-state Bundle; backups may be up to 2 MiB. */
+internal class SettingsRestorePreviewState : ViewModel() {
+    var pendingRestore by mutableStateOf<com.bossxor.lottegiants.data.UserSettingsBackupPreview?>(null)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
@@ -118,6 +126,13 @@ fun SettingsScreen(
     val context = LocalContext.current
     val store = GiantsRepository.get(context).store
     val scope = rememberCoroutineScope()
+    val activity = LocalActivity.current
+    val restorePreview = viewModel<SettingsRestorePreviewState>()
+    DisposableEffect(activity, restorePreview) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true) restorePreview.pendingRestore = null
+        }
+    }
 
     Column(
         Modifier
@@ -131,6 +146,7 @@ fun SettingsScreen(
         var pickTeam by remember { mutableStateOf(false) }
         var confirmTeam by remember { mutableStateOf<String?>(null) }
         var switchingTeam by remember { mutableStateOf(false) }
+        var teamChangeError by remember { mutableStateOf<String?>(null) }
 
         Spacer(Modifier.height(20.dp))
         Text("내 팀", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -173,7 +189,10 @@ fun SettingsScreen(
                                     .heightIn(min = 48.dp)
                                     .selectable(selected = team.code == myTeam, role = Role.RadioButton) {
                                         pickTeam = false
-                                        if (team.code != myTeam) confirmTeam = team.code
+                                        if (team.code != myTeam) {
+                                            teamChangeError = null
+                                            confirmTeam = team.code
+                                        }
                                     }
                                     .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -199,11 +218,14 @@ fun SettingsScreen(
                 onDismissRequest = { if (!switchingTeam) confirmTeam = null },
                 title = { Text("팀을 바꿀까요?", fontWeight = FontWeight.Bold) },
                 text = {
-                    Text(
-                        "${teamFullName(code)}로 바꿉니다.\n" +
-                            "스냅샷·알림·위젯·홈 아이콘이 이 팀을 따라갑니다.\n" +
-                            "즐겨찾기 선수는 그대로 두므로, 다른 팀 선수가 남아 있을 수 있습니다.",
-                    )
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(
+                            "${teamFullName(code)}로 바꿉니다.\n" +
+                                "스냅샷·알림·위젯·홈 아이콘이 이 팀을 따라갑니다.\n" +
+                                "즐겨찾기 선수는 그대로 두므로, 다른 팀 선수가 남아 있을 수 있습니다.",
+                        )
+                        teamChangeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
                 },
                 confirmButton = {
                     TextButton(
@@ -211,9 +233,21 @@ fun SettingsScreen(
                         onClick = {
                             switchingTeam = true
                             scope.launch {
-                                runCatching { TeamSwitcher.switchTeam(context, code) }
-                                switchingTeam = false
-                                confirmTeam = null
+                                try {
+                                    teamChangeError = null
+                                    TeamSwitcher.switchTeam(context, code)
+                                    confirmTeam = null
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    teamChangeError = if (store.myTeamCode() == code) {
+                                        "팀은 변경됐지만 갱신하지 못했습니다. 다시 시도해 주세요."
+                                    } else {
+                                        "팀 변경을 저장하지 못했습니다. 다시 시도해 주세요."
+                                    }
+                                } finally {
+                                    switchingTeam = false
+                                }
                             }
                         },
                     ) { Text(if (switchingTeam) "변경 중…" else "변경") }
@@ -477,10 +511,14 @@ fun SettingsScreen(
         Spacer(Modifier.height(8.dp))
         val liveEnabled by store.liveScoreEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
         val liveMode by store.liveDisplayModeFlow.collectAsStateWithLifecycle(initialValue = LiveDisplayMode.FULL)
+        var resharingLive by remember { mutableStateOf(false) }
         val notificationLifecycle = LocalLifecycleOwner.current.lifecycle
         var notifEnabled by remember(context) {
             mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
         }
+        fun exactAlarmAllowed(): Boolean = Build.VERSION.SDK_INT < 31 ||
+            context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+        var exactOk by remember(context) { mutableStateOf(exactAlarmAllowed()) }
         val showNowBarStatus = liveMode == LiveDisplayMode.LOCK_NOW
         var nowBarStatus by remember(context, showNowBarStatus) {
             mutableStateOf(if (showNowBarStatus) NotificationHelper.nowBarStatus(context) else null)
@@ -489,6 +527,7 @@ fun SettingsScreen(
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     notifEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                    exactOk = exactAlarmAllowed()
                     if (showNowBarStatus) nowBarStatus = NotificationHelper.nowBarStatus(context)
                 }
             }
@@ -619,22 +658,37 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(Modifier.height(12.dp))
+                val canReshow = alertsMaster && liveEnabled && notifEnabled
                 Button(
+                    enabled = canReshow && !resharingLive,
                     onClick = {
+                        if (!canReshow || resharingLive) return@Button
+                        resharingLive = true
                         scope.launch {
-                            val ok = LiveScoreService.reshow(context)
-                            Toast.makeText(
-                                context,
-                                if (ok) "실시간 스코어 알림을 표시했습니다" else "표시할 경기가 없습니다",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                            try {
+                                val message = when (LiveScoreService.reshow(context)) {
+                                    LiveScoreService.ReshowResult.DISPLAYED -> "실시간 스코어 알림을 표시했습니다"
+                                    LiveScoreService.ReshowResult.DISABLED -> "알림 설정을 켠 뒤 다시 시도해 주세요."
+                                    LiveScoreService.ReshowResult.NO_GAME -> "표시할 경기가 없습니다"
+                                    LiveScoreService.ReshowResult.FAILED -> "알림을 표시하지 못했습니다. 다시 시도해 주세요."
+                                }
+                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            } finally {
+                                resharingLive = false
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("실시간 스코어 알림 다시 표시", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (resharingLive) "실시간 스코어 알림 확인 중…" else "실시간 스코어 알림 다시 표시",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (!canReshow) {
+                    Text("전체 알림, 실시간 스코어, 시스템 알림을 모두 켜야 사용할 수 있습니다.")
                 }
                 if (!notifEnabled) {
                     Spacer(Modifier.height(10.dp))
@@ -666,8 +720,7 @@ fun SettingsScreen(
                     }
                 }
                 if (Build.VERSION.SDK_INT >= 31) {
-                    val am = context.getSystemService(AlarmManager::class.java)
-                    if (am != null && !am.canScheduleExactAlarms()) {
+                    if (!exactOk) {
                         Spacer(Modifier.height(10.dp))
                         Text("정확한 경기 시작 알람이 꺼져 있습니다.", color = LoseRed, fontSize = 12.sp)
                         Spacer(Modifier.height(6.dp))
@@ -698,7 +751,7 @@ fun SettingsScreen(
         LaunchedEffect(widgetOpacity) { opacitySlide = widgetOpacity.toFloat() }
         SectionCard {
             Column {
-                Text("배경 투명도  ${opacitySlide.toInt()}%", fontWeight = FontWeight.SemiBold)
+                Text("배경 불투명도  ${opacitySlide.toInt()}%", fontWeight = FontWeight.SemiBold)
                 Slider(
                     value = opacitySlide,
                     onValueChange = { opacitySlide = it },
@@ -732,7 +785,6 @@ fun SettingsScreen(
         Spacer(Modifier.height(24.dp))
         Text("설정 백업", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        var pendingRestore by remember { mutableStateOf<com.bossxor.lottegiants.data.UserSettingsBackupPreview?>(null) }
         var backupBusy by remember { mutableStateOf(false) }
         val exportLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/json"),
@@ -794,7 +846,7 @@ fun SettingsScreen(
                         Toast.makeText(context, "선택한 파일을 읽을 수 없습니다. 파일 위치와 접근 권한을 확인해 주세요.", Toast.LENGTH_LONG).show()
                         return@launch
                     }
-                    pendingRestore = store.previewUserSettings(raw)
+                    restorePreview.pendingRestore = store.previewUserSettings(raw)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -804,15 +856,20 @@ fun SettingsScreen(
                 }
             }
         }
-        pendingRestore?.let { preview ->
+        restorePreview.pendingRestore?.let { preview ->
             AlertDialog(
-                onDismissRequest = { pendingRestore = null },
+                onDismissRequest = { restorePreview.pendingRestore = null },
                 title = { Text("현재 설정을 백업 내용으로 바꿀까요?") },
-                text = { Text("내 팀: ${preview.myTeam} · 즐겨찾기 ${preview.favoriteCount}개\n알림, 테마, 위젯 설정도 선택한 백업의 내용으로 바뀝니다.") },
-                dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("취소") } },
+                text = {
+                    Text(
+                        "내 팀: ${preview.myTeam} · 즐겨찾기 ${preview.favoriteCount}개\n알림, 테마, 위젯 설정도 선택한 백업의 내용으로 바뀝니다.",
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    )
+                },
+                dismissButton = { TextButton(onClick = { restorePreview.pendingRestore = null }) { Text("취소") } },
                 confirmButton = {
                     TextButton(onClick = {
-                        pendingRestore = null
+                        restorePreview.pendingRestore = null
                         if (backupBusy) return@TextButton
                         backupBusy = true
                         scope.launch {
@@ -923,10 +980,6 @@ fun SettingsScreen(
         SectionCard {
             Column {
                 var lastCrash by remember { mutableStateOf(CrashGuard.lastCrashSummary(context)) }
-                val exactOk = remember {
-                    if (Build.VERSION.SDK_INT < 31) true
-                    else context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
-                }
                 Text(
                     "최근 크래시",
                     fontSize = 12.sp,

@@ -168,9 +168,16 @@ class SnapshotStore(private val context: Context) {
         )
     }
 
-    suspend fun setWeather(weather: com.bossxor.lottegiants.domain.StadiumWeather?) {
-        val prev = loadSnapshot() ?: return
-        saveSnapshot(prev.copy(weather = weather))
+    suspend fun setWeatherForSelection(weather: com.bossxor.lottegiants.domain.StadiumWeather,
+        teamCode: String, gameId: String?) {
+        context.dataStore.edit { prefs ->
+            val team = normalizeTeamCode(prefs[KEY_MY_TEAM].orEmpty().ifBlank { LOTTE_TEAM_CODE })
+            if (team != normalizeTeamCode(teamCode)) return@edit
+            val raw = prefs[KEY_SNAPSHOT] ?: return@edit
+            val previous = runCatching { json.decodeFromString<LiveSnapshot>(raw) }.getOrNull() ?: return@edit
+            if (previous.myTeamCode != team || (previous.lotteGame?.gameId ?: previous.nextLotteGame?.gameId) != gameId) return@edit
+            prefs[KEY_SNAPSHOT] = json.encodeToString(LiveSnapshot.serializer(), previous.copy(weather = weather))
+        }
     }
 
     val favoritePlayersFlow: Flow<List<FavoritePlayer>> =
@@ -646,7 +653,16 @@ class SnapshotStore(private val context: Context) {
             prefs[KEY_QUIET_ENABLED] = backup.quietEnabled
             prefs[KEY_QUIET_START] = backup.quietStartHour.coerceIn(0, 23)
             prefs[KEY_QUIET_END] = backup.quietEndHour.coerceIn(0, 23)
-            if (backup.myTeam.isNotBlank()) prefs[KEY_MY_TEAM] = normalizeTeamCode(backup.myTeam)
+            if (backup.myTeam.isNotBlank()) {
+                val team = normalizeTeamCode(backup.myTeam)
+                val previousTeam = normalizeTeamCode(prefs[KEY_MY_TEAM].orEmpty().ifBlank { LOTTE_TEAM_CODE })
+                if (team != previousTeam) {
+                    TEAM_SWITCH_CLEAR_KEYS.forEach { name ->
+                        prefs.asMap().keys.firstOrNull { it.name == name }?.let { prefs.remove(it) }
+                    }
+                }
+                prefs[KEY_MY_TEAM] = team
+            }
             prefs[KEY_CHANCE_AT_BAT_CHANGE] = backup.chanceAtBatChange
         }
     }

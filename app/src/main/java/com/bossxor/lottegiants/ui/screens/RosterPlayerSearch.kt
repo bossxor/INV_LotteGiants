@@ -17,3 +17,7 @@ internal fun filterRosterPlayers(players: List<EntryPlayer>, query: String): Lis
             it.position.contains(trimmed, ignoreCase = true)
     }
 }
+
+internal fun rosterEmptyDescription(hasRoster: Boolean): String =
+    if (hasRoster) "검색 결과가 없습니다. 이름이나 등번호를 다시 확인해 주세요."
+    else "선수 목록이 없습니다. 당겨서 새로고침해 보세요."

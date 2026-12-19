@@ -2,6 +2,7 @@ package com.bossxor.lottegiants.data
 
 import android.content.Context
 import com.bossxor.lottegiants.domain.GamePreview
+import com.bossxor.lottegiants.domain.resolveStadiumCoord
 import com.bossxor.lottegiants.domain.GameStatus
 import com.bossxor.lottegiants.domain.isPostseason
 import com.bossxor.lottegiants.domain.LOTTE_TEAM_CODE
@@ -93,9 +94,15 @@ class GiantsRepository private constructor(context: Context) {
      * 연속 실패 시 잠시 쉬고, 마지막 성공 스냅샷을 돌려 알림·위젯이 멈추지 않게 한다.
      */
     suspend fun refreshSnapshot(force: Boolean = false): LiveSnapshot =
+        try { refreshSnapshotOrReportStale(force) }
+        catch (offline: StaleLiveSnapshot) { offline.snapshot }
+
+    internal suspend fun refreshSnapshotOrReportStale(force: Boolean): LiveSnapshot =
         snapshots.refresh(SnapshotKind.FULL, force, SNAPSHOT_FRESH_MS) {
-        val stale = lastKnownSnapshot()
-            if (stale != null && !force && System.currentTimeMillis() < snapshotCooldownUntil) return@refresh stale
+            val stale = lastKnownSnapshot()
+            if (stale != null && !force && System.currentTimeMillis() < snapshotCooldownUntil) {
+                throw StaleLiveSnapshot(stale)
+            }
             try {
                 fetchFreshSnapshot().also { snapshotFailCount = 0; snapshotCooldownUntil = 0L }
             } catch (e: CancellationException) { throw e }
@@ -107,38 +114,45 @@ class GiantsRepository private constructor(context: Context) {
                     catch (_: Exception) { null }
                 when {
                     todayOnly?.lotteGame != null || todayOnly?.nextLotteGame != null -> todayOnly!!
-                    stale?.lotteGame != null || stale?.nextLotteGame != null -> stale!!
+                    stale?.lotteGame != null || stale?.nextLotteGame != null -> throw StaleLiveSnapshot(stale, e)
                     todayOnly != null -> todayOnly
-                    else -> emptyFocusSnapshot()
+                    stale != null -> throw StaleLiveSnapshot(stale, e)
+                    else -> throw StaleLiveSnapshot(emptyFocusSnapshot(), e)
                 }
             }
         }
 
     /** 화면·서비스·위젯이 같은 LIVE 갱신을 공유하고 보조 자료는 별도 주기로 보완한다. */
-    suspend fun refreshLiveSnapshot(): LiveSnapshot {
+    suspend fun refreshLiveSnapshot(reportStale: Boolean = false): LiveSnapshot {
         val previous = lastKnownSnapshot()
-        if (previous?.lotteGame?.status != GameStatus.LIVE || snapshotStaleForKboDay(previous.updatedAtMillis)) return refreshSnapshot()
+        if (previous?.lotteGame?.status != GameStatus.LIVE || snapshotStaleForKboDay(previous.updatedAtMillis)) {
+            return if (reportStale) refreshSnapshotOrReportStale(false) else refreshSnapshot()
+        }
         refreshMetadataInBackground()
-        return snapshots.refresh(SnapshotKind.LIVE, false, SNAPSHOT_FRESH_MS) {
-            val prev = lastKnownSnapshot() ?: previous
-            val today = kboToday()
-            val games = fetchKboGamesFresh(today)
-            val stored = store.myTeamCode()
-            val (focus, selected) = pickPostseasonOrTeamGame(games, store.preferredLiveGameId(), stored)
-            if (selected == null) return@refresh prev
-            var game = selected.toLotteBase(focus)
-            val cursor = com.bossxor.lottegiants.domain.LiveEventCursor.decode(store.liveEventCursor())
-            val recover = cursor.inning.takeIf { cursor.gameId == game.gameId }
-            val relay = fetchLiveRelay(game.gameId, recover)
-            if (relay != null) game = mergeRelay(game, relay)
-            val (liveGames, others) = splitTodayLiveGames(games, stored)
-            prev.copy(updatedAtMillis = System.currentTimeMillis(), lotteGame = game,
-                todayLotteGames = kboToMiniGames(today, liveGames),
-                otherGames = kboToMiniGames(today, others),
-                myTeamCode = stored,
-                pitchLocations = game.pitchLocations,
-                winProbSeries = relay?.let { buildWinProbFromRelay(it, game.isHome) }?.takeIf { it.isNotEmpty() }
-                    ?: prev.winProbSeries)
+        return try {
+            snapshots.refresh(SnapshotKind.LIVE, false, SNAPSHOT_FRESH_MS) {
+                val prev = lastKnownSnapshot() ?: previous
+                val today = kboToday()
+                val games = fetchKboGamesFresh(today)
+                val stored = store.myTeamCode()
+                val (focus, selected) = pickPostseasonOrTeamGame(games, store.preferredLiveGameId(), stored)
+                if (selected == null) throw StaleLiveSnapshot(prev)
+                val official = selected.toLotteBase(focus)
+                val cursor = com.bossxor.lottegiants.domain.LiveEventCursor.decode(store.liveEventCursor())
+                val recover = cursor.inning.takeIf { cursor.gameId == official.gameId }
+                val relay = fetchLiveRelay(official.gameId, recover)
+                val (game, series) = assembleLiveRefresh(prev, official, relay)
+                val (liveGames, others) = splitTodayLiveGames(games, stored)
+                prev.copy(updatedAtMillis = System.currentTimeMillis(), lotteGame = game,
+                    todayLotteGames = kboToMiniGames(today, liveGames),
+                    otherGames = kboToMiniGames(today, others),
+                    myTeamCode = stored,
+                    pitchLocations = game.pitchLocations,
+                    winProbSeries = series)
+            }
+        } catch (offline: StaleLiveSnapshot) {
+            if (reportStale) throw offline
+            offline.snapshot
         }
     }
 
@@ -451,13 +465,11 @@ class GiantsRepository private constructor(context: Context) {
         val now = System.currentTimeMillis()
         val keepHighlight = (prev?.highlightUntilMillis ?: 0L) > now
 
-        var weather = prev?.weather
         val weatherStadium = lotteInfo?.stadium?.takeIf { it.isNotBlank() }
             ?: nextLotte?.stadium?.takeIf { it.isNotBlank() }
             ?: teamHomeStadiumName(focus)
-        val weatherFresh = weather != null &&
-            weather.stadium == weatherStadium &&
-            now - (prev?.updatedAtMillis ?: 0L) in 0 until WEATHER_TTL_MS
+        var weather = prev?.weather?.takeIf { it.stadium == resolveStadiumCoord(weatherStadium, teamHomeStadiumName(focus)).name }
+        val weatherFresh = weather != null && now - weather.fetchedAtMillis in 0 until WEATHER_TTL_MS
         if (weatherStadium.isNotBlank() && !weatherFresh) {
             weather = runCatching { fetchStadiumWeather(weatherStadium, focus) }.getOrNull() ?: weather
         }
@@ -711,13 +723,7 @@ class GiantsRepository private constructor(context: Context) {
         } else {
             extractKeyPlays(withSeason.recentTexts)
         }
-        val pitchCount = (withSeason.lottePitchers + withSeason.opponentPitchers)
-            .firstOrNull { it.playerCode == withSeason.currentPitcherCode && withSeason.currentPitcherCode.isNotBlank() }
-            ?.pitchCount
-            ?: (withSeason.lottePitchers + withSeason.opponentPitchers)
-                .firstOrNull { it.name == withSeason.currentPitcherName && withSeason.currentPitcherName.isNotBlank() }
-                ?.pitchCount
-            ?: 0
+        val pitchCount = currentPitcherCount(withSeason)
         val (mvpName, mvpLine) = provisionalMvp(withSeason)
         return withSeason.copy(
             preview = preview,
@@ -731,7 +737,7 @@ class GiantsRepository private constructor(context: Context) {
     /** 시즌 타율/ERA가 비어 있으면 Keubo 리더보드로 보강 */
     private suspend fun fillMissingSeasonStats(game: LotteGameInfo): LotteGameInfo {
         val needBatter = (game.lotteLineup + game.opponentLineup + game.lotteBenchBatters + game.opponentBenchBatters)
-            .any { it.seasonAvg == null || it.seasonAvg <= 0.0 }
+            .any { it.seasonAvg == null }
         val needPitcher = (game.lottePitchers + game.opponentPitchers).any { it.seasonEra.isBlank() }
         if (!needBatter && !needPitcher) return game
 
@@ -739,12 +745,12 @@ class GiantsRepository private constructor(context: Context) {
         val pitchers = if (needPitcher) runCatching { fetchLeaders(true) }.getOrDefault(emptyList()) else emptyList()
 
         fun fillSlot(s: LineupSlot): LineupSlot {
-            if (s.seasonAvg != null && s.seasonAvg > 0.0) return s
+            if (s.seasonAvg != null) return s
             val hit = batters.firstOrNull {
                 (s.playerCode.isNotBlank() && it.playerCode == s.playerCode) ||
                     (s.name.isNotBlank() && it.name == s.name)
             } ?: return s
-            val avg = hit.avg.toDoubleOrNull()?.takeIf { it > 0 } ?: return s
+            val avg = hit.avg.toDoubleOrNull()?.takeIf { it in 0.0..1.0 } ?: return s
             return s.copy(seasonAvg = avg)
         }
         fun fillPitcher(p: PitcherLine): PitcherLine {
@@ -827,20 +833,20 @@ class GiantsRepository private constructor(context: Context) {
             )
         }
 
-    suspend fun fetchStandings(): List<TeamStanding> {
+    suspend fun fetchStandings(force: Boolean = false): List<TeamStanding> {
         val now = System.currentTimeMillis()
-        standingsCache?.let { (t, list) ->
+        if (!force) standingsCache?.let { (t, list) ->
             if (now - t < STANDINGS_TTL_MS) return list
         }
-        val kbo = runCatching {
-            KboTableParser.parseStandings(kboOfficialApi.getTeamRank())
-        }.getOrNull()
+        val kbo = try { KboTableParser.parseStandings(kboOfficialApi.getTeamRank()) }
+        catch (e: CancellationException) { throw e }
+        catch (_: Exception) { emptyList() }
         if (!kbo.isNullOrEmpty()) {
             standingsCache = now to kbo
             return kbo
         }
         val season = LocalDate.now().let { if (it.monthValue < 3) it.year - 1 else it.year }
-        return api.getStandings(season.toString()).result?.seasonTeamStats.orEmpty()
+        return api.getStandings(season.toString()).requireStandingRows()
             .map {
                 TeamStanding(
                     teamId = it.teamId,
@@ -971,8 +977,12 @@ class GiantsRepository private constructor(context: Context) {
     private suspend fun fetchLiveRelay(gameId: String, recoverFrom: Int? = null): TextRelayData? = relays.live(gameId, recoverFrom)
     private suspend fun fetchRelayForPoll(gameId: String, status: GameStatus, lineupAnnounced: Boolean): TextRelayData? =
         relays.poll(gameId, status, lineupAnnounced)
-    suspend fun expandFullRelay(game: LotteGameInfo): LotteGameInfo? =
-        game.gameId.takeIf { it.isNotBlank() }?.let { id -> relays.full(id)?.let { mergeRelay(game, it) } }
+    internal data class ExpandedRelay(val game: LotteGameInfo, val complete: Boolean, val verifiedInnings: Set<Int>)
+
+    internal suspend fun expandFullRelay(game: LotteGameInfo): ExpandedRelay? =
+        game.gameId.takeIf { it.isNotBlank() }?.let { id ->
+            relays.fullWithCoverage(id)?.let { coverage -> ExpandedRelay(mergeRelay(game, coverage.data), coverage.complete, coverage.verifiedInnings) }
+        }
 
     companion object {
         private const val STANDINGS_TTL_MS = 5 * 60_000L

@@ -2,9 +2,11 @@ package com.bossxor.lottegiants.ui
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.bossxor.lottegiants.data.GiantsRepository
 import com.bossxor.lottegiants.data.SharedFetchCanceledException
+import com.bossxor.lottegiants.data.StaleLiveSnapshot
 import com.bossxor.lottegiants.domain.DayEntryChanges
 import com.bossxor.lottegiants.domain.LOTTE_TEAM_CODE
 import com.bossxor.lottegiants.domain.FavoritePlayer
@@ -36,6 +38,7 @@ import com.bossxor.lottegiants.widget.WidgetUpdater
 import android.util.Log
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -48,7 +51,9 @@ import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
 
-class MainViewModel(app: Application) : AndroidViewModel(app) {
+private const val STATE_VIEWING_GAME_ID = "viewing_detail_game_id"
+
+class MainViewModel(app: Application, private val savedStateHandle: SavedStateHandle) : AndroidViewModel(app) {
 
     private val repo = GiantsRepository.get(app)
 
@@ -84,7 +89,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _dayGamesLoading = calendarController.loading
     val dayGamesLoading: StateFlow<Boolean> = _dayGamesLoading.asStateFlow()
 
-    private val _selectedDate = MutableStateFlow(kboToday())
+    private val _resultsToday = MutableStateFlow(kboToday())
+    val resultsToday: StateFlow<LocalDate> = _resultsToday.asStateFlow()
+    private val _selectedDate = MutableStateFlow(_resultsToday.value)
     val selectedDate: StateFlow<LocalDate> = _selectedDate.asStateFlow()
     /** 결과 탭에서 날짜를 고르면 false. 오전 5시 경계에 '오늘'을 따라간다. */
     private var followKboToday = true
@@ -94,6 +101,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _calendarMonth = calendarController.month
     val calendarMonth: StateFlow<YearMonth> = _calendarMonth.asStateFlow()
 
+    private val weatherRequests = LatestRequest(viewModelScope)
+    private var requestedWeather: Pair<String, String>? = null
     private val _weather = MutableStateFlow<StadiumWeather?>(null)
     val weather: StateFlow<StadiumWeather?> = _weather.asStateFlow()
 
@@ -188,6 +197,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     internal val overlayTeamCard = teamHistory.selection
 
     private var viewingGameId: String? = null
+    private var viewingGeneration = Any()
     private enum class RelaySlot { OVERLAY, LIVE, NEXT }
     private data class RelayTarget(val gameId: String, val slot: RelaySlot)
     private val relayRequests = RelayRequestGate<RelayTarget>()
@@ -203,8 +213,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             myTeamCode.collect { focusedTeamTrend.focusChanged(normalizeTeamCode(it)) }
         }
+        val detailGenerationAtStartup = viewingGeneration
         viewModelScope.launch {
-            _snapshot.value = repo.store.loadSnapshot()
+            val cached = repo.store.loadSnapshot()
+            if (_snapshot.value == null) _snapshot.value = cached
+            restoredDetailGame(savedStateHandle[STATE_VIEWING_GAME_ID],
+                navigationUnchanged = viewingGeneration === detailGenerationAtStartup)
+                ?.let { openGame(it, restoringDetail = true) }
             refreshWeatherFromSnapshot(_snapshot.value)
         }
         viewModelScope.launch {
@@ -237,7 +252,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun ensureStandingsTab() {
         if (_standings.value.isEmpty()) {
-            refreshStandings()
+            refreshStandings(force = false)
         } else {
             ensureSeasonGames()
             ensureLeaders()
@@ -264,12 +279,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             loadJerseyRoster(next, force = false, backgroundOnly = true)
             return
         }
-        _playersTeamCode.value = next
         loadJerseyRoster(next, force = false)
     }
 
     fun refreshJerseyRoster() {
         loadJerseyRoster(_playersTeamCode.value.ifBlank { currentTeamCode() }, force = true)
+        loadFavoriteStats(favoritePlayers.value)
     }
 
     private fun loadJerseyRoster(teamCode: String, force: Boolean, backgroundOnly: Boolean = false) {
@@ -313,7 +328,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshStandings() {
+    fun refreshStandings() = refreshStandings(force = true)
+
+    private fun refreshStandings(force: Boolean) {
         if (standingsJob?.isActive == true) return
         val trendRequest = focusedTeamTrend.refresh(normalizeTeamCode(currentTeamCode()))
         _standingsPhase.value = GameLoadPhase.LOADING
@@ -321,7 +338,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _isRefreshing.value = true
             try {
                 try {
-                    _standings.value = repo.fetchStandings()
+                    _standings.value = repo.fetchStandings(force = force)
                     _standingsPhase.value = GameLoadPhase.READY
                 } catch (e: CancellationException) {
                     throw e
@@ -382,12 +399,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         favoriteStatsJob = viewModelScope.launch {
-            val out = linkedMapOf<String, PlayerDetail>()
+            val codes = list.map { it.code }.toSet()
+            val out = _favoriteStats.value.filterKeys { it in codes }.toMutableMap()
+            _favoriteStats.value = out.toMap()
             for (fav in list) {
                 if (fav.code.isBlank()) continue
-                val detail = runCatching {
+                val detail = try {
                     repo.fetchPlayerDetail(fav.code)
-                }.getOrNull() ?: continue
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    continue
+                }
+                ensureActive()
                 out[fav.code] = detail
                 _favoriteStats.value = out.toMap()
             }
@@ -395,8 +419,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     suspend fun refreshOnce(force: Boolean = false) {
+        val today = kboToday()
+        _resultsToday.value = today
         if (followKboToday) {
-            val today = kboToday()
             if (_selectedDate.value != today) {
                 _selectedDate.value = today
                 val ym = YearMonth.from(today)
@@ -409,8 +434,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         val staleGame = _snapshot.value?.lotteGame?.let { !it.belongsToKboToday() } == true
         runCatching {
-            if (!force && !staleGame && _snapshot.value?.lotteGame?.status == GameStatus.LIVE) repo.refreshLiveSnapshot()
-            else repo.refreshSnapshot(force || staleGame)
+            if (!force && !staleGame && _snapshot.value?.lotteGame?.status == GameStatus.LIVE) repo.refreshLiveSnapshot(reportStale = true)
+            else repo.refreshSnapshotOrReportStale(force || staleGame)
         }
             .onSuccess {
                 _snapshot.value = it
@@ -422,7 +447,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     syncTodayGamesFromSnapshot(it)
                 }
                 refreshWeatherFromSnapshot(it)
-                refreshViewingGame(it)
+                refreshViewingGame()
             }
             .onFailure { e ->
                 if (e is CancellationException) throw e
@@ -438,6 +463,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     return@onFailure
                 }
                 Log.e("LiveVM", "refreshOnce", e)
+                val retained = (e as? StaleLiveSnapshot)?.snapshot
+                if (_snapshot.value == null && retained?.let {
+                        normalizeTeamCode(it.myTeamCode) == normalizeTeamCode(currentTeamCode()) &&
+                            (it.lotteGame != null || it.nextLotteGame != null)
+                    } == true) {
+                    _snapshot.value = retained
+                }
                 val snap = _snapshot.value
                 if (snap == null) {
                     _refreshError.value = e.message ?: "경기를 불러오지 못했습니다."
@@ -453,16 +485,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
     }
 
-    private var viewingGeneration = Any()
+    /** 이미 라이브에 표시 중인 경기만 홈을 재사용하고, 나머지는 요청한 상세를 유지한다. */
+    fun openGame(gameId: String) = openGame(gameId, restoringDetail = false)
 
-    /** 결과·다른 구장에서 경기 상세. 오늘 롯데 경기는 기존 라이브 선택, 그 외는 오버레이. */
-    fun openGame(gameId: String) {
+    private fun openGame(gameId: String, restoringDetail: Boolean) {
         if (gameId.isBlank()) return
-        val snap = _snapshot.value
-        if (isTodayLotteGame(gameId, snap)) {
+        if (useHomeGameSelection(gameId, _snapshot.value, restoringDetail)) {
             selectLiveGame(gameId)
             return
         }
+        savedStateHandle[STATE_VIEWING_GAME_ID] = gameId
         val generation = Any()
         viewingGeneration = generation
         viewingGameId = gameId
@@ -493,6 +525,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun backToLotte() {
+        savedStateHandle.remove<String>(STATE_VIEWING_GAME_ID)
         viewingGeneration = Any()
         viewingGameId = null
         _viewingGame.value = null
@@ -525,26 +558,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }?.takeIf { it.gameId == target.gameId }
 
     /** 중계 탭을 열 때 지난 이닝 문자중계를 한 번에 합친다. */
+    private val _incompleteRelayGame = MutableStateFlow<String?>(null)
+    val incompleteRelayGame: StateFlow<String?> = _incompleteRelayGame.asStateFlow()
+
     fun ensureFullRelay(gameId: String) {
         val target = relayTarget(gameId) ?: return
         val seed = relayCard(target) ?: return
         val ticket = relayRequests.begin(target) ?: return
         viewModelScope.launch {
-            var applied = false
             try {
-                val expanded = repo.expandFullRelay(seed) ?: return@launch
-                if (expanded.recentTexts.isEmpty()) return@launch
-                applied = relayRequests.publishIfCurrent(ticket, current = { requested ->
+                val archive = repo.expandFullRelay(seed)
+                relayRequests.publishIfCurrent(ticket, current = { requested ->
                     if (relayTarget(gameId) == requested) relayCard(requested) else null
                 }) { latest ->
-                    // Expand only history. Scores and counts may have been updated
-                    // while the historical request was suspended.
-                    val texts = (latest.recentTexts + expanded.recentTexts)
+                    _incompleteRelayGame.value = if (archive?.complete == true ||
+                        (archive != null && latest.status == GameStatus.BEFORE && latest.inning <= 0)
+                    ) null else gameId
+                    val selectedArchive = archive ?: return@publishIfCurrent
+                    val expanded = selectedArchive.game
+                    // Expanded archive replaces corrected prior plays, but newer live/current
+                    // inning records in the active view take precedence.
+                    val verifiedPast = selectedArchive.verifiedInnings.filter { it < latest.inning }.toSet()
+                    val texts = (latest.recentTexts.filter { it.inning >= latest.inning } +
+                        expanded.recentTexts + latest.recentTexts.filterNot { it.inning in verifiedPast })
                         .distinctBy { Triple(it.inning, it.isTopInning, it.seqno) }
                         .sortedByDescending { it.seqno }
-                    val representedInnings = latest.pitchLocations.mapTo(mutableSetOf()) { it.inning }
+                    val representedInnings = latest.pitchLocations.filter { it.inning >= latest.inning }
+                        .mapTo(mutableSetOf()) { it.inning }
+                    val archiveInnings = expanded.pitchLocations.mapTo(verifiedPast.toMutableSet()) { it.inning }
                     val pitches = expanded.pitchLocations.filter { it.inning !in representedInnings } +
-                        latest.pitchLocations
+                        latest.pitchLocations.filter { it.inning in representedInnings || it.inning !in archiveInnings }
                     val withHistory = latest.copy(recentTexts = texts, pitchLocations = pitches)
                     when (target.slot) {
                         RelaySlot.OVERLAY -> _viewingGame.value = withHistory
@@ -555,26 +598,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Exception) {
+                if (relayRequests.isCurrent(ticket)) _incompleteRelayGame.value = gameId
                 Log.w("LiveVM", "full relay load failed", failure)
             } finally {
-                relayRequests.finish(ticket, applied)
+                // A later revisit requests the archive again to pick up official corrections.
+                relayRequests.finish(ticket, applied = false)
             }
         }
     }
 
-    private fun isTodayLotteGame(gameId: String, snap: LiveSnapshot?): Boolean {
-        if (snap == null) return false
-        if (snap.lotteGame?.gameId == gameId) return true
-        return snap.todayLotteGames.any { it.gameId == gameId }
-    }
-
-    private suspend fun refreshViewingGame(snap: LiveSnapshot) {
+    private suspend fun refreshViewingGame() {
         val id = viewingGameId ?: return
         val generation = viewingGeneration
-        if (isTodayLotteGame(id, snap)) {
-            backToLotte()
-            return
-        }
         // The initial detail request owns the screen until it succeeds, fails or is canceled.
         if (_viewingLoading.value) return
         val existing = _viewingGame.value
@@ -673,12 +708,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val stadium = snap?.lotteGame?.stadium
             ?: snap?.nextLotteGame?.stadium
             ?: teamHomeStadiumName(snap?.myTeamCode ?: currentTeamCode())
-        viewModelScope.launch {
-            runCatching { repo.fetchStadiumWeather(stadium, snap?.myTeamCode ?: currentTeamCode()) }
-                .onSuccess {
-                    _weather.value = it
-                    repo.store.setWeather(it)
-                }
+        val target = (snap?.myTeamCode ?: currentTeamCode()) to stadium
+        if (requestedWeather == target && weatherRequests.active) return
+        if (requestedWeather != target) _weather.value = null
+        requestedWeather = target
+        val gameId = snap?.lotteGame?.gameId ?: snap?.nextLotteGame?.gameId
+        weatherRequests.launch {
+            result { repo.fetchStadiumWeather(stadium, target.first) }.onSuccess {
+                if (normalizeTeamCode(currentTeamCode()) != normalizeTeamCode(target.first)) return@onSuccess
+                _weather.value = it
+                repo.store.setWeatherForSelection(it, target.first, gameId)
+            }
         }
     }
 

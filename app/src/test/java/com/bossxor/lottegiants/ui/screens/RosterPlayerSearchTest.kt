@@ -30,4 +30,9 @@ class RosterPlayerSearchTest {
         assertEquals(listOf(players[0]), filterRosterPlayers(players, "김"))
         assertEquals(players.take(2), filterRosterPlayers(players, "야수"))
     }
+    @Test fun searchMissDoesNotSuggestReloadingAnAlreadyLoadedRoster() {
+        org.junit.Assert.assertTrue(rosterEmptyDescription(hasRoster = true).contains("검색 결과"))
+        org.junit.Assert.assertFalse(rosterEmptyDescription(hasRoster = true).contains("새로고침"))
+        org.junit.Assert.assertTrue(rosterEmptyDescription(hasRoster = false).contains("새로고침"))
+    }
 }

@@ -1,5 +1,7 @@
 package com.bossxor.lottegiants.ui
 
+import com.bossxor.lottegiants.domain.LiveSnapshot
+
 internal data class HomeOpenRequest(
     val generation: Int,
     val tab: Int,
@@ -23,3 +25,10 @@ internal fun resolveHomeOpenRequest(
         gameId = if (openEntry) null else openGameId?.trim()?.takeIf(String::isNotEmpty),
     )
 }
+
+/** The list of games for today is not the game currently being displayed. */
+internal fun useHomeGameSelection(gameId: String, snapshot: LiveSnapshot?, restoringDetail: Boolean): Boolean =
+    !restoringDetail && snapshot?.lotteGame?.gameId == gameId
+
+internal fun restoredDetailGame(gameId: String?, navigationUnchanged: Boolean): String? =
+    gameId?.trim()?.takeIf { navigationUnchanged && it.isNotEmpty() }

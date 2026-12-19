@@ -167,40 +167,40 @@ private fun PlayerDetailContent(
         if (d.isPitcher) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatBox("ERA", d.pitcherEra.ifBlank { "-" }, Modifier.weight(1f))
-                StatBox("승-패", "${d.pitcherWins}-${d.pitcherLosses}", Modifier.weight(1f))
+                StatBox("승-패", "${d.pitcherWins.seasonCount()}-${d.pitcherLosses.seasonCount()}", Modifier.weight(1f))
                 StatBox("이닝", d.pitcherInn.ifBlank { "-" }, Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatBox("탈삼진", "${d.pitcherSo}", Modifier.weight(1f))
-                StatBox("세이브", "${d.pitcherSaves}", Modifier.weight(1f))
-                StatBox("홀드", "${d.pitcherHolds}", Modifier.weight(1f))
+                StatBox("탈삼진", d.pitcherSo.seasonCount(), Modifier.weight(1f))
+                StatBox("세이브", d.pitcherSaves.seasonCount(), Modifier.weight(1f))
+                StatBox("홀드", d.pitcherHolds.seasonCount(), Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatBox("WHIP", d.pitcherWhip.ifBlank { "-" }, Modifier.weight(1f))
-                StatBox("경기", "${d.seasonGames}", Modifier.weight(1f))
+                StatBox("경기", d.seasonGames.seasonCount(), Modifier.weight(1f))
                 Spacer(Modifier.weight(1f))
             }
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatBox("타율", d.seasonAvg.ifBlank { "-" }, Modifier.weight(1f))
-                StatBox("안타", "${d.seasonHits}", Modifier.weight(1f))
-                StatBox("홈런", "${d.seasonHr}", Modifier.weight(1f))
+                StatBox("안타", d.seasonHits.seasonCount(), Modifier.weight(1f))
+                StatBox("홈런", d.seasonHr.seasonCount(), Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                StatBox("타점", "${d.seasonRbi}", Modifier.weight(1f))
+                StatBox("타점", d.seasonRbi.seasonCount(), Modifier.weight(1f))
                 StatBox("출루", d.seasonObp.ifBlank { "-" }, Modifier.weight(1f))
                 StatBox("장타", d.seasonSlg.ifBlank { "-" }, Modifier.weight(1f))
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StatBox("OPS", d.seasonOps.ifBlank { "-" }, Modifier.weight(1f))
-                StatBox("도루", "${d.seasonSb}", Modifier.weight(1f))
-                StatBox("경기", "${d.seasonGames}", Modifier.weight(1f))
+                StatBox("도루", d.seasonSb.seasonCount(), Modifier.weight(1f))
+                StatBox("경기", d.seasonGames.seasonCount(), Modifier.weight(1f))
             }
-            if (d.seasonAb > 0) {
+            if ((d.seasonAb ?: 0) > 0) {
                 Spacer(Modifier.height(8.dp))
                 Text("타수 ${d.seasonAb}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -267,3 +267,5 @@ private fun formatBirth(raw: String): String {
 }
 
 private fun formatMeasurement(raw: String): String = raw.toBigDecimalOrNull()?.stripTrailingZeros()?.toPlainString() ?: raw
+
+private fun Int?.seasonCount(): String = this?.toString() ?: "—"

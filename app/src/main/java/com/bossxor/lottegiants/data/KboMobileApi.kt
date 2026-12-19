@@ -111,8 +111,10 @@ object KboRosterParser {
         check(response.code == "100") { "KBO 공시 조회 실패: ${response.code}" }
         fun confirmed(table: String): List<ParsedRosterPlayer> {
             val root = json.parseToJsonElement(table).jsonObject
-            check(root["rows"] is JsonArray) { "KBO 공시 표 누락" }
-            return parsePlayers(table)
+            val rows = root["rows"] as? JsonArray ?: error("KBO 공시 표 누락")
+            val parsed = parsePlayers(table)
+            check(parsed.size == rows.size) { "KBO 공시 선수 행 손상" }
+            return parsed
         }
         return confirmed(response.tableKboY) to confirmed(response.tableKboN)
     }

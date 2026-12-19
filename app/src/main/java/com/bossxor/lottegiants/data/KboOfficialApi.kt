@@ -196,10 +196,11 @@ data class KboOfficialGame(
 
     /** GAME_STATE_SC: 1 예정 / 2·5 진행 / 3 종료 / 4 취소. 우천중단은 4가 아니라 진행 중 멈춤. */
     fun status(): GameStatus = when {
-        isSuspendedGame() -> GameStatus.LIVE
-        gameState == 4 || cancelScId >= 1 -> GameStatus.CANCELED
-        cancelScNm.contains("취소") && !cancelScNm.contains("정상") -> GameStatus.CANCELED
         gameState == 3 -> GameStatus.ENDED
+        gameState == 4 -> GameStatus.CANCELED
+        isSuspendedGame() -> GameStatus.LIVE
+        cancelScId >= 1 -> GameStatus.CANCELED
+        cancelScNm.contains("취소") && !cancelScNm.contains("정상") -> GameStatus.CANCELED
         gameState == 2 || gameState == 5 -> GameStatus.LIVE
         else -> GameStatus.BEFORE
     }

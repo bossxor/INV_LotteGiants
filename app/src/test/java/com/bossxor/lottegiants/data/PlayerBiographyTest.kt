@@ -20,6 +20,13 @@ class PlayerBiographyTest {
         assertNull(playerAge("잘못된 날짜"))
         assertNull(playerAge("20260102", LocalDate.of(2026, 1, 1)))
     }
+    @Test fun unpaddedDatesKeepAgeAndVerifiedProfile() {
+        val html = """<section class="_au_people_content_wrap"><a href="?os=123&x=1" data-title="가상선수"></a>
+            <dl><dt>출생</dt><dd>2001. 3. 5. 부산</dd></dl></section>"""
+        assertEquals(25, playerAge("2001. 3. 5.", LocalDate.of(2026, 5, 5)))
+        assertNotNull(parseNaverBiography(html, "가상선수", "2001-03-05", "123"))
+        assertNull(parseNaverBiography(html, "가상선수", "2001-03-06", "123"))
+    }
     @Test fun schoolsDoNotIncludeTeams() {
         assertEquals(listOf("신자초(자이언츠리틀)", "자양중", "신일고", "방송통신대"),
             schoolNames("신자초(자이언츠리틀)-자양중-신일고-(방송통신대)-삼성-상무-SK-SSG"))

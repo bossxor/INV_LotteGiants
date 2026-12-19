@@ -41,12 +41,13 @@ object WinProb {
         normalizeWinRatePair(home, away)?.let { (h, a) ->
             return if (lotteIsHome) h else a
         }
-        val single = (if (lotteIsHome) home else away) ?: home ?: away ?: return null
-        // 한쪽만 올 때 1~100 정수는 퍼센트 (1 → 1%, 55 → 55%)
-        if (single in 1.0..100.0 && (home == null || away == null)) {
-            return (single / 100.0).coerceIn(0.0, 1.0)
-        }
-        return normalizeWinRatePercent(single)
+        fun singleRate(value: Double): Double? =
+            // Preserve the provider convention that an isolated 1 means 1%.
+            if ((home == null || away == null) && value in 1.0..100.0) value / 100.0
+            else normalizeWinRatePercent(value)
+        val focus = if (lotteIsHome) home else away
+        val opponent = if (lotteIsHome) away else home
+        return focus?.let(::singleRate) ?: opponent?.let(::singleRate)?.let { 1.0 - it }
     }
 
     /**

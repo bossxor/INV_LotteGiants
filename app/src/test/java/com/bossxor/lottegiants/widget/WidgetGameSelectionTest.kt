@@ -71,4 +71,24 @@ class WidgetGameSelectionTest {
         assertSame(first, pickWidgetGame(snap, "first", noon - 1_000, noon))
         assertSame(second, pickWidgetGame(snap, "first", noon - 14_400_000, noon))
     }
+    @Test fun expiredSecondGameDoesNotResurrectFirstGame() {
+        val first = game(today, GameStatus.ENDED, "first").copy(doubleHeaderNo = 1)
+        val second = game(today, GameStatus.ENDED, "second").copy(doubleHeaderNo = 2)
+        val snap = LiveSnapshot(lotteGame = second, lastLotteGame = first, recentLotteGames = listOf(first, second))
+        assertNull(pickWidgetGame(snap, "second", noon - 14_400_000, noon))
+        assertSame(second, pickWidgetGame(snap, "first", noon - 14_400_000, noon))
+    }
+
+    @Test fun batterPhotoUsesExplicitCodeThenUnambiguousBattingSide() {
+        val focus = LineupSlot(1, "동명이인", "외야수", playerCode = "111")
+        val opp = focus.copy(playerCode = "222")
+        val g = game(today, GameStatus.LIVE).copy(
+            lotteLineup = listOf(focus), opponentLineup = listOf(opp),
+            currentBatterName = focus.name, currentBatterCode = "333", isLotteBatting = false,
+        )
+        assertEquals("333", widgetBatterCode(g))
+        assertEquals("222", widgetBatterCode(g.copy(currentBatterCode = "")))
+        assertEquals("", widgetBatterCode(g.copy(currentBatterCode = "",
+            opponentBenchBatters = listOf(opp.copy(playerCode = "444")))))
+    }
 }

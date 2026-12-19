@@ -1,0 +1,56 @@
+name: Verify Jipgwan 71-fix candidate
+on:
+  push:
+    branches: [qa/jip-fix71-20261219]
+permissions:
+  contents: read
+concurrency:
+  group: gip-fix71-qa
+  cancel-in-progress: false
+jobs:
+  debug:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407
+        with:
+          packages: 'platform-tools platforms;android-36'
+      - name: Verify exact debug app, no signing or publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/qa/jip-fix71-20261219
+          test ! -e keystore.properties
+          git rev-parse HEAD
+          git rev-parse HEAD:app
+          chmod +x gradlew
+          build() { ./gradlew --no-daemon --max-workers=2 :app:testDebugUnitTest :app:assembleDebug; }
+          log="$(mktemp)"
+          if ! build 2>&1 | tee "$log"; then
+            grep -Eq '429|502 Bad Gateway|503 Service Unavailable|Connection reset|Read timed out' "$log" || exit 1
+            sleep 30
+            build
+          fi
+      - name: Repeat regression suite on the same exact checkout
+        shell: bash
+        run: ./gradlew --no-daemon --offline --max-workers=2 :app:testDebugUnitTest --rerun
+      - name: Count repeat results
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          files=list(Path("app/build/test-results/testDebugUnitTest").glob("TEST-*.xml"))
+          assert files
+          totals={k:sum(int(ET.parse(f).getroot().attrib.get(k,0)) for f in files) for k in ("tests","failures","errors","skipped")}
+          print("JIPGWAN_TEST_TOTALS",totals)
+          assert totals["tests"] and not totals["errors"] and not totals["failures"]
+          PY

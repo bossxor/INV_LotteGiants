@@ -1,5 +1,6 @@
 package com.bossxor.lottegiants.live
 
+import android.app.NotificationManager
 import android.content.Context
 import com.bossxor.lottegiants.domain.GameStatus
 import com.bossxor.lottegiants.domain.GamePreview
@@ -9,6 +10,7 @@ import com.bossxor.lottegiants.domain.PreviewTeamLine
 
 /** 설정의 「미리보기」: 경기가 없어도 라이브 바 세 가지 모양을 알림으로 띄워 본다. */
 object NowBarPreview {
+    private const val PREVIEW_NOTIFICATION_ID = 19001
     enum class State { BEFORE, LIVE, ENDED }
 
     private fun base(status: GameStatus) = LotteGameInfo(
@@ -53,7 +55,7 @@ object NowBarPreview {
             opponentScore = (if (home) awayScore else homeScore)?.coerceIn(0, 99) ?: oriented.opponentScore,
         )
         NotificationHelper.warmLiveLogos(app, game)
-        val n = NotificationHelper.buildLiveNotification(app, game, LiveDisplayMode.LOCK_NOW, nextGame = next)
-        NotificationHelper.notifyLive(app, n, "preview-${state.name}", force = true)
+        val n = NotificationHelper.buildLiveNotification(app, game, LiveDisplayMode.LOCK_NOW, nextGame = next, preview = true)
+        app.getSystemService(NotificationManager::class.java).notify(PREVIEW_NOTIFICATION_ID, n)
     }
 }

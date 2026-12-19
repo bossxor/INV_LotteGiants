@@ -1,5 +1,6 @@
 package com.bossxor.lottegiants.ui.components
 
+import com.bossxor.lottegiants.domain.scoreBoardInningValue
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -356,7 +357,7 @@ fun ScoreBoard(
                     maxLines = 1,
                 )
                 repeat(innings) { i ->
-                    val score = scores.getOrNull(i) ?: "-"
+                    val score = scoreBoardInningValue(scores.getOrNull(i))
                     Text(
                         score,
                         Modifier.width(inningWidth).clearAndSetSemantics {

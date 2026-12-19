@@ -105,9 +105,9 @@ internal class RosterSource(
             KboRegisterAllParser.parseTeamPlayers(KboRegisterAllParser.fetchHtml(), code)
         }.orEmpty()
         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-        // 선수조회가 1군·퓨처스 전체라 기준. 등록현황은 선수코드가 없어 합치면 1군이 두 번 들어가므로
-        // 등번호가 빈 선수만 채운다(선수조회가 실패했을 때만 등록현황 그대로).
-        val remote = KboPlayerSearchParser.mergeWithRegister(fromSearch, fromRegister)
+        // 1군 등록현황은 잠시 보여 줄 수 있지만 기존 구단 전체 캐시를 대체하지 않는다.
+        val source = chooseRosterSource(cached, fromSearch, fromRegister)
+        val remote = source.players
             .sortedWith(
                 compareBy(
                     { it.backNumber.toIntOrNull() ?: Int.MAX_VALUE },
@@ -115,10 +115,8 @@ internal class RosterSource(
                     { it.name },
                 ),
             )
-        if (remote.isEmpty()) {
-            if (cached.isNotEmpty()) return@withContext cached
-            return@withContext leadersAsJerseyFallback(code)
-        }
+        if (remote.isEmpty()) return@withContext leadersAsJerseyFallback(code)
+        if (!source.persist) return@withContext remote
         // Do not infer IDs from leader names: same-team prospects can share the name of a reported leader.
         val enriched = fillMissingJerseys(remote, code) { id ->
             var profile: NaverPlayer? = null

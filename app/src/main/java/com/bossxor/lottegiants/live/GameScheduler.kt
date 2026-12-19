@@ -460,9 +460,6 @@ class GameAlarmReceiver : BroadcastReceiver() {
                                     ) {
                                         return@runBlocking
                                     }
-                                    if (gameId.isNotBlank()) {
-                                        GiantsRepository.get(context).store.setPreferredLiveGameId(gameId)
-                                    }
                                     LiveScoreService.start(context)
                                     AlertBootstrap.run(context)
                                 }

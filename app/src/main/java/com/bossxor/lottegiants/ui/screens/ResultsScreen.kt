@@ -92,6 +92,9 @@ import com.bossxor.lottegiants.domain.teamWon
 import com.bossxor.lottegiants.ui.DayScheduleStatus
 import com.bossxor.lottegiants.ui.GameLoadPhase
 import com.bossxor.lottegiants.ui.daySchedulePresentation
+import com.bossxor.lottegiants.ui.filterResultGames
+import com.bossxor.lottegiants.ui.teamSeasonSelection
+import com.bossxor.lottegiants.ui.calendarNoGamesMessage
 import com.bossxor.lottegiants.ui.isSeasonResults
 import com.bossxor.lottegiants.ui.LotteGold
 import com.bossxor.lottegiants.ui.LotteRed
@@ -140,9 +143,9 @@ fun ResultsScreen(
     monthSchedulePhase: GameLoadPhase = GameLoadPhase.READY,
     unverifiedMonthDays: Int = 0,
     onRetryMonth: () -> Unit = onRefresh,
+    today: LocalDate = kboToday(),
 ) {
     var mode by rememberSaveable { mutableIntStateOf(0) } // 0 list, 1 calendar
-    val today = remember { kboToday() }
     val listMonth = remember(selectedDate) { YearMonth.from(selectedDate) }
     val monthDates = remember(listMonth) {
         (1..listMonth.lengthOfMonth()).map { listMonth.atDay(it) }
@@ -388,12 +391,13 @@ private fun TeamSeasonList(
     modifier: Modifier = Modifier,
 ) {
     val name = teamCodeToName(teamCode)
-    val teamGames = remember(seasonGames, monthGames, teamCode) {
-        val src = if (seasonGames.isNotEmpty()) seasonGames else monthGames
-        src.filter { it.involvesTeam(teamCode) }
-            .sortedWith(compareByDescending<MiniGame> { it.gameDate }.thenByDescending { it.startTime })
+    val selection = remember(seasonGames, monthGames, teamCode, seasonLoading, seasonFailed) {
+        teamSeasonSelection(seasonGames, monthGames, teamCode, seasonLoading || seasonFailed)
     }
-    val recordScope = recordDisplayScope(teamGames.map { it.gameDate }, seasonGames.isNotEmpty(), calendarMonth)
+    val teamGames = remember(selection) {
+        selection.games.sortedWith(compareByDescending<MiniGame> { it.gameDate }.thenByDescending { it.startTime })
+    }
+    val recordScope = recordDisplayScope(teamGames.map { it.gameDate }, selection.usesSeasonData, calendarMonth)
     val ended = teamGames.filter { it.status == GameStatus.ENDED && !it.isCanceledGame() }
     val wins = ended.count { it.teamWon(teamCode) == true }
     val losses = ended.count { it.teamWon(teamCode) == false }
@@ -582,8 +586,8 @@ private fun CalendarMonthView(
     focusTeamCode: String = LOTTE_TEAM_CODE,
     filterTeamCode: String = "",
 ) {
-    val byDate = remember(monthGames) {
-        monthGames.groupBy { it.gameDate.takeIf { d -> d.isNotBlank() } ?: "" }
+    val byDate = remember(monthGames, filterTeamCode) {
+        filterResultGames(monthGames, filterTeamCode).groupBy { it.gameDate }
     }
     val firstDow = month.atDay(1).dayOfWeek.value % 7
     val cells = remember(month) {
@@ -608,9 +612,8 @@ private fun CalendarMonthView(
         onSelectDate(next.atDay(day))
     }
 
-    val games = selectedPresentation.games
+    val games = filterResultGames(selectedPresentation.games, filterTeamCode)
         .distinctBy { it.gameId }
-        .filter { filterTeamCode.isBlank() || it.involvesTeam(filterTeamCode) }
         .sortedWith(teamFirstComparator(focusTeamCode))
     val daySwipe = Modifier.fillMaxWidth().swipeChangeDay(enabled = swipeEnabled, onSwipe = onSwipeDay)
     // Keep every date and the selected day's games reachable even on a short landscape screen.
@@ -724,7 +727,7 @@ private fun CalendarMonthView(
                             if (selectedPresentation.phase == GameLoadPhase.FAILED) {
                                 "해당 일자 경기를 불러오지 못했습니다."
                             } else {
-                                "경기가 없습니다."
+                                calendarNoGamesMessage(filterTeamCode)
                             },
                             modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

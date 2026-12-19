@@ -54,7 +54,10 @@ internal class CalendarController(
         month.value = value
         result { fetchMonth(value) }
             .onSuccess { coverage ->
-                monthSchedule.value = MonthScheduleState(value, coverage.games, GameLoadPhase.READY,
+                val unverifiedKeys = coverage.unverifiedDates.mapTo(hashSetOf()) { it.toString() }
+                val retainedGames = previous.games.filter { it.gameDate in unverifiedKeys }
+                val games = (coverage.games + retainedGames).distinctBy { it.gameId }
+                monthSchedule.value = MonthScheduleState(value, games, GameLoadPhase.READY,
                     coverage.unverifiedDates.size)
             }
             .onFailure { monthSchedule.value = previous.copy(phase = GameLoadPhase.FAILED) }
