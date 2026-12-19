@@ -5,6 +5,7 @@ python3 - "$@" <<'PY_LOTTE_SMOKE'
 """Disposable-emulator only: Lotte first-run dismiss, Settings/tab semantics and rotation."""
 import os
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -44,9 +45,16 @@ require(bool(aapt_candidates), "No Android aapt2; cannot verify network removal"
 permissions = subprocess.check_output([str(aapt_candidates[-1]), "dump", "permissions", str(apk)], text=True, timeout=20)
 require("package: " + package in permissions or "package: name='" + package + "'" in permissions,
         "Unexpected APK package")
-require("android.permission.INTERNET" not in permissions, "Refusing APK with INTERNET permission")
+require("android.permission.INTERNET" in permissions, "Expected ordinary APK manifest with INTERNET; inspect QA manifest merge")
 require("android.permission.POST_NOTIFICATIONS" in permissions, "Fixture did not declare notification permission")
 require(not shell("pm", "path", package, check=False), "Require a fresh isolated emulator; package is already installed")
+
+# Guest-only controls: the guarded serial must be the disposable, debuggable QEMU instance.
+require(shell("getprop", "ro.debuggable") == "1", "Refusing root on non-debuggable image")
+adb("root")
+adb("wait-for-device")
+require(shell("getprop", "ro.kernel.qemu") == "1", "Refusing non-QEMU target after root")
+require(shell("id", "-u") == "0", "Guest adbd root unavailable; app not installed")
 
 # Do not start or install the app until the fixture is offline.
 shell("cmd", "connectivity", "airplane-mode", "enable")
@@ -64,9 +72,33 @@ for _ in range(10):
 require(airplane == "1", "Airplane mode not set")
 require(wifi in ("0", "null"), "Wi-Fi disable did not stick")
 # Some image subscription preferences can disagree with the actual airplane state.
-# The app cannot use any emulator host route: preinstall manifest and installed permission are checked.
+# The app keeps ordinary permissions; guest-global IPv4/IPv6 rules below prevent any egress.
 print("Isolation fixture: airplane enabled; Wi-Fi disabled; mobile data disable issued; nominal flag off=" +
       str(mobile in ("0", "null")), flush=True)
+
+OUTPUT_RULE = ["!", "-o", "lo", "-j", "REJECT"]
+OUTPUT_RULE_PREFIX = ["-A", "OUTPUT", *OUTPUT_RULE]
+REJECT_DEFAULTS = {
+    "iptables": [[], ["--reject-with", "icmp-port-unreachable"]],
+    "ip6tables": [[], ["--reject-with", "icmp6-port-unreachable"]],
+}
+
+def top_output_reject(tool):
+    listing = shell(tool, "-w", "5", "-S", "OUTPUT")
+    first = next((shlex.split(line) for line in listing.splitlines() if line.startswith("-A OUTPUT ")), [])
+    return first[:len(OUTPUT_RULE_PREFIX)] == OUTPUT_RULE_PREFIX and first[len(OUTPUT_RULE_PREFIX):] in REJECT_DEFAULTS[tool]
+
+def verify_guest_isolation(stage):
+    for tool in REJECT_DEFAULTS:
+        shell(tool, "-w", "5", "-C", "OUTPUT", *OUTPUT_RULE)
+        require(top_output_reject(tool), f"{tool} non-loopback reject is not first in guest OUTPUT")
+    require(shell("settings", "get", "global", "airplane_mode_on") == "1", "Airplane mode changed")
+    print(f"Guest isolation {stage}: verified first-rule IPv4/IPv6 non-loopback OUTPUT reject", flush=True)
+
+for tool in REJECT_DEFAULTS:
+    if not top_output_reject(tool):
+        shell(tool, "-w", "5", "-I", "OUTPUT", "1", *OUTPUT_RULE)
+verify_guest_isolation("before install")
 
 def app_liveness(stage):
     alive = bool(shell("pidof", package, check=False))
@@ -187,7 +219,8 @@ try:
     require("2.0" == shell("settings", "get", "system", "font_scale"), "font_scale did not persist")
     adb("install", "--user", "0", str(apk))
     installed = True
-    require("android.permission.INTERNET" not in shell("dumpsys", "package", package), "Installed APK has INTERNET permission")
+    require("android.permission.INTERNET" in shell("dumpsys", "package", package), "Expected ordinary installed APK")
+    verify_guest_isolation("before launch")
     require(not permission_granted(), "Unexpected notification permission before cold launch")
     launch = shell("am", "start", "-W", "--user", "0", "-n", package + "/.MainActivity")
     require("Error" not in launch, "am start reported an error")
@@ -213,6 +246,9 @@ try:
     print("LOTTE_ISOLATED_UI_PASS: skip, 320dp/200%, selected tab semantics, rotation both ways, Back")
 finally:
     if installed:
-        adb("uninstall", package, check=False)
+        try:
+            verify_guest_isolation("after smoke")
+        finally:
+            adb("uninstall", package, check=False)
 
 PY_LOTTE_SMOKE
