@@ -70,4 +70,17 @@ class ScheduleSourceTest {
         src.day(d, fresh = true)
         assertEquals(2, api.calls)
     }
+    @Test fun manualRefreshReplacesCachedScoreForTheSelectedDay() = runBlocking {
+        val api = FakeApi(fail = false)
+        val src = ScheduleSource(api) { 1L }
+        val day = kboToday()
+        val date = day.format(java.time.format.DateTimeFormatter.BASIC_ISO_DATE)
+        api.games = listOf(KboOfficialGame(gameId = "old", gameDate = date))
+        assertEquals("old", src.day(day).single().gameId)
+        api.games = listOf(KboOfficialGame(gameId = "new", gameDate = date))
+        assertEquals("old", src.day(day).single().gameId)
+        assertEquals("new", src.day(day, fresh = true).single().gameId)
+        assertEquals("new", src.day(day).single().gameId)
+        assertEquals(2, api.calls)
+    }
 }

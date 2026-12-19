@@ -77,6 +77,7 @@ private val Gold = Color(0xFFC9A227)
 private val Muted = Color(0xFFAAB4CB)
 private val Green = Color(0xFF2EA35C)
 private val widgetRefreshingKey = booleanPreferencesKey("widget_refreshing")
+private val widgetRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 private const val ENDED_HOLD_MS = 4L * 60L * 60L * 1000L
 
 /** 오늘 LIVE/BEFORE 우선. ENDED는 홀드 창만. 홀드 지나면 DH 다음(BEFORE) 선호. */
@@ -192,7 +193,7 @@ class LotteWidget : GlanceAppWidget() {
                 )
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             provideContent {
-                val refreshing = currentState<Preferences>()[widgetRefreshingKey] == true
+                val refreshing = widgetRefreshInFlight.get() && currentState<Preferences>()[widgetRefreshingKey] == true
                 GlanceTheme {
                     WidgetRoot(
                         snap,
@@ -945,19 +946,40 @@ class LotteWidgetReceiver : GlanceAppWidgetReceiver() {
     }
 
     private fun refreshWidgetData(context: Context) {
-        Thread {
-            kotlinx.coroutines.runBlocking {
-                setWidgetRefreshing(context, true)
-                val repo = GiantsRepository.get(context)
-                val snap = runCatching { repo.refreshSnapshot(force = true) }.getOrNull()
-                    ?: repo.store.loadSnapshot()
-                GameSchedulerWorker.scheduleKboDayRollover(context)
-                if (snap?.lotteGame?.status == GameStatus.LIVE) {
-                    com.bossxor.lottegiants.live.LiveScoreService.start(context)
+        if (!widgetRefreshInFlight.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        try {
+            Thread {
+                try {
+                    kotlinx.coroutines.runBlocking {
+                        try {
+                            setWidgetRefreshing(appContext, true)
+                            val repo = GiantsRepository.get(appContext)
+                            val snap = try {
+                                repo.refreshSnapshot(force = true)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                null
+                            } ?: repo.store.loadSnapshot()
+                            GameSchedulerWorker.scheduleKboDayRollover(appContext)
+                            if (snap?.lotteGame?.status == GameStatus.LIVE) {
+                                com.bossxor.lottegiants.live.LiveScoreService.start(appContext)
+                            }
+                        } finally {
+                            setWidgetRefreshing(appContext, false)
+                        }
+                    }
+                } catch (e: Exception) {
+                    android.util.Log.w("LotteWidget", "Widget refresh did not finish", e)
+                } finally {
+                    widgetRefreshInFlight.set(false)
                 }
-                setWidgetRefreshing(context, false)
-            }
-        }.start()
+            }.start()
+        } catch (e: RuntimeException) {
+            widgetRefreshInFlight.set(false)
+            android.util.Log.w("LotteWidget", "Could not start widget refresh", e)
+        }
     }
 
     companion object {

@@ -95,8 +95,12 @@ import com.bossxor.lottegiants.ui.components.ScreenTitle
 import com.bossxor.lottegiants.ui.components.SectionCard
 import com.bossxor.lottegiants.ui.components.TeamLogo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private const val MAX_SETTINGS_BACKUP_BYTES = 2 * 1024 * 1024
+private class SettingsBackupTooLarge : java.io.IOException()
 
 @Composable
 fun SettingsScreen(
@@ -688,39 +692,111 @@ fun SettingsScreen(
         Spacer(Modifier.height(24.dp))
         Text("설정 백업", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
+        var pendingRestore by remember { mutableStateOf<com.bossxor.lottegiants.data.UserSettingsBackupPreview?>(null) }
+        var backupBusy by remember { mutableStateOf(false) }
         val exportLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/json"),
         ) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
+            if (uri == null || backupBusy) return@rememberLauncherForActivityResult
+            backupBusy = true
             scope.launch {
-                runCatching {
+                try {
                     val raw = store.encodeUserSettings(store.exportUserSettings())
-                    context.contentResolver.openOutputStream(uri)?.use { it.write(raw.toByteArray()) }
-                }.onSuccess {
+                    val bytes = raw.toByteArray(Charsets.UTF_8)
+                    if (bytes.size > MAX_SETTINGS_BACKUP_BYTES) throw SettingsBackupTooLarge()
+                    withContext(Dispatchers.IO) {
+                        val stream = context.contentResolver.openOutputStream(uri)
+                            ?: throw java.io.IOException("Backup destination unavailable")
+                        stream.use { it.write(bytes) }
+                    }
                     Toast.makeText(context, "설정을 저장했습니다.", Toast.LENGTH_SHORT).show()
-                }.onFailure {
-                    Toast.makeText(context, "저장 실패: ${it.message}", Toast.LENGTH_LONG).show()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: SettingsBackupTooLarge) {
+                    Toast.makeText(context, "설정이 백업 한도인 2MB를 초과해 저장하지 않았습니다.", Toast.LENGTH_LONG).show()
+                } catch (_: Exception) {
+                    Toast.makeText(context, "백업 파일을 저장하지 못했습니다. 저장 위치와 남은 공간을 확인해 주세요.", Toast.LENGTH_LONG).show()
+                } finally {
+                    backupBusy = false
                 }
             }
         }
         val importLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument(),
         ) { uri ->
-            if (uri == null) return@rememberLauncherForActivityResult
+            if (uri == null || backupBusy) return@rememberLauncherForActivityResult
+            backupBusy = true
             scope.launch {
-                runCatching {
-                    val raw = context.contentResolver.openInputStream(uri)
-                        ?.bufferedReader()
-                        ?.use { it.readText() }
-                        .orEmpty()
-                    store.importUserSettings(store.decodeUserSettings(raw))
-                    TeamSwitcher.afterImport(context)
-                }.onSuccess {
-                    Toast.makeText(context, "설정을 복원했습니다. 알림·즐겨찾기·내 팀을 확인하세요.", Toast.LENGTH_LONG).show()
-                }.onFailure {
-                    Toast.makeText(context, "복원 실패: ${it.message}", Toast.LENGTH_LONG).show()
+                try {
+                    val raw = try {
+                        withContext(Dispatchers.IO) {
+                            val stream = context.contentResolver.openInputStream(uri)
+                                ?: throw java.io.IOException("Backup file unavailable")
+                            stream.use { input ->
+                                val out = java.io.ByteArrayOutputStream()
+                                val chunk = ByteArray(8192)
+                                while (true) {
+                                    ensureActive()
+                                    val count = input.read(chunk, 0, minOf(chunk.size, MAX_SETTINGS_BACKUP_BYTES - out.size() + 1))
+                                    if (count < 0) break
+                                    if (count > MAX_SETTINGS_BACKUP_BYTES - out.size()) throw SettingsBackupTooLarge()
+                                    out.write(chunk, 0, count)
+                                }
+                                out.toString(Charsets.UTF_8.name())
+                            }
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (_: SettingsBackupTooLarge) {
+                        Toast.makeText(context, "설정 백업은 2MB까지 가져올 수 있습니다. 앱에서 내보낸 JSON 파일을 선택해 주세요.", Toast.LENGTH_LONG).show()
+                        return@launch
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "선택한 파일을 읽을 수 없습니다. 파일 위치와 접근 권한을 확인해 주세요.", Toast.LENGTH_LONG).show()
+                        return@launch
+                    }
+                    pendingRestore = store.previewUserSettings(raw)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    Toast.makeText(context, "이 파일은 지원되는 설정 백업이 아닙니다. 앱에서 내보낸 JSON 파일을 선택해 주세요.", Toast.LENGTH_LONG).show()
+                } finally {
+                    backupBusy = false
                 }
             }
+        }
+        pendingRestore?.let { preview ->
+            AlertDialog(
+                onDismissRequest = { pendingRestore = null },
+                title = { Text("현재 설정을 백업 내용으로 바꿀까요?") },
+                text = { Text("내 팀: ${preview.myTeam} · 즐겨찾기 ${preview.favoriteCount}개\n알림, 테마, 위젯 설정도 선택한 백업의 내용으로 바뀝니다.") },
+                dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("취소") } },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingRestore = null
+                        if (backupBusy) return@TextButton
+                        backupBusy = true
+                        scope.launch {
+                            try {
+                                store.importUserSettings(preview.backup)
+                                try {
+                                    TeamSwitcher.afterImport(context)
+                                    Toast.makeText(context, "설정을 복원했습니다. 알림·즐겨찾기·내 팀을 확인하세요.", Toast.LENGTH_LONG).show()
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    Toast.makeText(context, "설정은 복원했지만 위젯·알림 갱신을 완료하지 못했습니다. 앱을 다시 열어 확인해 주세요.", Toast.LENGTH_LONG).show()
+                                }
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                Toast.makeText(context, "백업 내용을 설정에 적용하지 못했습니다. 다시 시도해 주세요.", Toast.LENGTH_LONG).show()
+                            } finally {
+                                backupBusy = false
+                            }
+                        }
+                    }) { Text("설정 복원") }
+                },
+            )
         }
         SectionCard {
             Column {
@@ -731,12 +807,14 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(12.dp))
                 Button(
+                    enabled = !backupBusy,
                     onClick = { exportLauncher.launch("sajik-settings.json") },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                 ) { Text("설정 내보내기", fontWeight = FontWeight.Bold) }
                 Spacer(Modifier.height(8.dp))
                 Button(
+                    enabled = !backupBusy,
                     onClick = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),

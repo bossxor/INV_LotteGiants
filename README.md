@@ -6,11 +6,11 @@
 
 | | |
 |---|---|
-| **버전** | `2.0.83` (`versionCode` **2083**) |
+| **버전** | `2.0.84` (`versionCode` **2084**) |
 | **패키지** | `com.bossxor.lottegiants` |
-| **원격** | [bossxor/INV_LotteGiants](https://github.com/bossxor/INV_LotteGiants.git) (private) |
+| **원격** | [bossxor/INV_LotteGiants](https://github.com/bossxor/INV_LotteGiants.git) (공개) |
 | **대시보드** | [프로젝트 모음](https://bossxor.github.io/works-dashboard/) |
-| **최신 릴리스** | [v2.0.83-261108 · latest](https://github.com/bossxor/INV_LotteGiants/releases/tag/latest) — APK·update.json 2083, 커밋 `ef0c5a3` |
+| **최신 릴리스** | [`latest` 릴리스](https://github.com/bossxor/INV_LotteGiants/releases/tag/latest) — 실제 설치 가능한 버전은 해당 릴리스의 `update.json`에서 확인 |
 | **검증** | 단위 테스트 261건 통과, Release 빌드, S26 울트라에 2.0.80 ADB 설치(순위표 1.15·1.5·2.0배 화면 확인), 순위 탭·다크 모드·큰 글자 1.5배 폰 화면 확인, 2.0배 순위표 수정 확인, 2.0.75 디자인 변경(라이브 헤더·설정)을 폰 화면으로 확인, 포스트시즌 양 팀 기준 화면(라이브 탭 위쪽·경기 상세·프리뷰·요약 MVP·키플레이어·선발 투수·승리 확률)과 중계·요약·기록 탭을 지난 경기(10/20 KIA 13:1 LG)로 실기 확인 |
 
 > 집·회사에서 이어서 작업할 때는 **[작업일지.md](작업일지.md)** 를 본다. 최신이 위. 작업이 끝나면 그 파일을 고치고 push.
@@ -246,8 +246,8 @@ debug/release **모두 동일 키**로 서명한다. 디버그 키로 깔린 기
 
 | 필드 | 설명 | 현재 |
 |------|------|------|
-| `versionName` | 사용자에게 보이는 버전 | `2.0.83` |
-| `versionCode` | 업데이트 비교용 정수 (2.x는 2000대) | `2083` |
+| `versionName` | 사용자에게 보이는 버전 | `2.0.84` |
+| `versionCode` | 업데이트 비교용 정수 (2.x는 2000대) | `2084` |
 
 기능 배포 시 `versionCode`만 올리고 `versionName`은 유지해도 된다.
 
@@ -286,19 +286,20 @@ gh release download latest --repo bossxor/INV_LotteGiants --pattern LotteGiants.
 
 ```json
 {
-  "versionCode": 2083,
-  "versionName": "2.0.83",
+  "versionCode": 2084,
+  "versionName": "2.0.84",
   "apkFileName": "LotteGiants.apk",
   "notes": "변경 내용"
 }
 ```
 
-- 저장소가 **private**이면 `local.properties` 또는 환경변수에 `GITHUB_TOKEN` 설정 후 빌드
+- 공개 릴리스 다운로드에는 GitHub 토큰이 필요하지 않습니다. 배포 APK 빌드 환경에 개인 토큰을 주입하지 마세요.
 
 ### 최근 버전
 
 | 버전 | 내용 |
 |------|------|
+| **2.0.84** | 공개 저장소·릴리스 확인 안내 갱신 및 업데이트 버전 증가. 앱 동작 변경 없음. |
 | **2.0.83** | 구조 문서를 2.0.82 코드에 맞춤(EGM 리뷰): 알림 마스터·포스트시즌·WorkManager 폴·용어표 |
 | **2.0.82** | 알림 전체 스위치: 종류 설정은 유지하고 이벤트·라이브 바·감시만 멈춤 |
 | **2.0.81** | FAST_POLL 방송 ANR(앱이 계속 중지됨): 폴링을 WorkManager로 분리, 감시 FGS가 있으면 백업 조회 생략 |

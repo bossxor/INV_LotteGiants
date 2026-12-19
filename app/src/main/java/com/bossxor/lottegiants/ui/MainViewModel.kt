@@ -183,6 +183,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private var pollJob: Job? = null
     private var seasonJob: Job? = null
     private var seasonFetchFailed = false
+    private var seasonLoadedYear: Int? = null
+    private var seasonRequestedYear: Int? = null
 
     init {
         viewModelScope.launch {
@@ -310,7 +312,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { repo.fetchLeaders(true) }
                     .onSuccess { _pitcherLeaders.value = it }
                     .onFailure { _error.value = it.message }
-                ensureSeasonGames()
+                ensureSeasonGames(force = true)
             } finally {
                 _isRefreshing.value = false
             }
@@ -321,7 +323,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _isRefreshing.value = true
             try {
-                fetchDayGames(_selectedDate.value)
+                fetchDayGames(_selectedDate.value, fresh = true)
                 calendarController.loadMonth(_calendarMonth.value).join()
             } finally {
                 _isRefreshing.value = false
@@ -428,6 +430,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
     }
 
+    private var viewingGeneration = Any()
+
     /** 결과·다른 구장에서 경기 상세. 오늘 롯데 경기는 기존 라이브 선택, 그 외는 오버레이. */
     fun openGame(gameId: String) {
         if (gameId.isBlank()) return
@@ -436,12 +440,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             selectLiveGame(gameId)
             return
         }
+        val generation = Any()
+        viewingGeneration = generation
         viewingGameId = gameId
+        _viewingGame.value = null
         fullRelayFor = null
         viewModelScope.launch {
             _viewingLoading.value = true
             try {
                 val fetched = runCatching { repo.fetchGameDetail(gameId) }.getOrNull()
+                if (viewingGeneration !== generation || viewingGameId != gameId) return@launch
                 if (fetched != null) {
                     _viewingGame.value = fetched
                     _error.value = null
@@ -450,12 +458,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     _error.value = "경기를 불러오지 못했습니다."
                 }
             } finally {
-                _viewingLoading.value = false
+                if (viewingGeneration === generation) _viewingLoading.value = false
             }
         }
     }
 
     fun backToLotte() {
+        viewingGeneration = Any()
         viewingGameId = null
         _viewingGame.value = null
         _viewingLoading.value = false
@@ -490,6 +499,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun refreshViewingGame(snap: LiveSnapshot) {
         val id = viewingGameId ?: return
+        val generation = viewingGeneration
         if (isTodayLotteGame(id, snap)) {
             viewingGameId = null
             _viewingGame.value = null
@@ -502,7 +512,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         runCatching { repo.fetchGameDetail(id) }.onSuccess { g ->
-            if (g != null) _viewingGame.value = g
+            if (g != null && viewingGeneration === generation && viewingGameId == id) _viewingGame.value = g
         }
     }
 
@@ -521,29 +531,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadGamesForDate(date: LocalDate) { calendarController.loadDay(date) }
     fun loadMonthGames(month: YearMonth) { calendarController.loadMonth(month) }
-    private suspend fun fetchDayGames(date: LocalDate) { calendarController.loadDay(date).join() }
+    private suspend fun fetchDayGames(date: LocalDate, fresh: Boolean = false) { calendarController.loadDay(date, fresh).join() }
 
     fun setResultsTeam(code: String) {
         _resultsTeamCode.value = code
         if (code.isNotBlank()) ensureSeasonGames()
     }
 
-    fun ensureSeasonGames() {
-        if (seasonJob?.isActive == true) return
-        if (_seasonGames.value.isNotEmpty() && !seasonFetchFailed) return
+    fun ensureSeasonGames() = ensureSeasonGames(force = false)
+
+    private fun ensureSeasonGames(force: Boolean) {
+        val year = kboToday().let { if (it.monthValue < 3) it.year - 1 else it.year }
+        if (seasonJob?.isActive == true && seasonRequestedYear == year) return
+        if (!force && seasonLoadedYear == year && _seasonGames.value.isNotEmpty() && !seasonFetchFailed) return
+        seasonRequestedYear = year
+        seasonJob?.cancel()
+        if (seasonLoadedYear != year) _seasonGames.value = emptyList()
         seasonJob = viewModelScope.launch {
             _seasonLoading.value = true
-            val year = kboToday().let { if (it.monthValue < 3) it.year - 1 else it.year }
-            runCatching { repo.fetchGamesForSeason(year) }
-                .onSuccess {
-                    _seasonGames.value = it
+            try {
+                val games = repo.fetchGamesForSeason(year)
+                if (seasonRequestedYear == year && isActive) {
+                    _seasonGames.value = games
+                    seasonLoadedYear = year
                     seasonFetchFailed = false
                 }
-                .onFailure {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (seasonRequestedYear == year) {
                     seasonFetchFailed = true
-                    _error.value = it.message ?: "시즌 일정을 불러오지 못했습니다."
+                    _error.value = e.message ?: "시즌 일정을 불러오지 못했습니다."
                 }
-            _seasonLoading.value = false
+            } finally {
+                if (seasonRequestedYear == year) _seasonLoading.value = false
+            }
         }
     }
 

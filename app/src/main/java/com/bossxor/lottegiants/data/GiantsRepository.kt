@@ -767,8 +767,8 @@ class GiantsRepository private constructor(context: Context) {
         )
     }
 
-    suspend fun fetchGamesForDate(date: LocalDate): List<MiniGame> {
-        fetchKboGames(date).takeIf { it.isNotEmpty() }?.let { kbo ->
+    suspend fun fetchGamesForDate(date: LocalDate, fresh: Boolean = false): List<MiniGame> {
+        (if (fresh) fetchKboGamesFresh(date) else fetchKboGames(date)).takeIf { it.isNotEmpty() }?.let { kbo ->
             return kboToMiniGames(date, kbo)
         }
         val day = date.format(DateTimeFormatter.ISO_LOCAL_DATE)

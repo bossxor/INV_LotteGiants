@@ -623,8 +623,9 @@ class SnapshotStore(private val context: Context) {
     }
 
     suspend fun importUserSettings(backup: UserSettingsBackup) {
+        UserSettingsBackupCodec.validate(backup)
         context.dataStore.edit { prefs ->
-            val favs = backup.favorites.filter { it.code.isNotBlank() }
+            val favs = backup.favorites
             prefs[KEY_FAVORITE_PLAYERS] =
                 json.encodeToString(ListSerializer(FavoritePlayer.serializer()), favs)
             prefs[KEY_FAVORITES] = favs.joinToString(",") { it.code }
@@ -651,10 +652,13 @@ class SnapshotStore(private val context: Context) {
     }
 
     fun encodeUserSettings(backup: UserSettingsBackup): String =
-        json.encodeToString(UserSettingsBackup.serializer(), backup)
+        UserSettingsBackupCodec.encode(backup)
 
     fun decodeUserSettings(raw: String): UserSettingsBackup =
-        json.decodeFromString(UserSettingsBackup.serializer(), raw)
+        UserSettingsBackupCodec.decode(raw)
+
+    fun previewUserSettings(raw: String): UserSettingsBackupPreview =
+        UserSettingsBackupPreview(decodeUserSettings(raw))
 
     companion object {
         private val KEY_SNAPSHOT = stringPreferencesKey("live_snapshot")
