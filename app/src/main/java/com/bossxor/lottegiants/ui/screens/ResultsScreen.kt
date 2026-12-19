@@ -60,6 +60,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlin.math.abs
@@ -137,7 +138,7 @@ fun ResultsScreen(
     seasonFailed: Boolean = false,
     onRetrySeason: () -> Unit = onRefresh,
 ) {
-    var mode by remember { mutableIntStateOf(0) } // 0 list, 1 calendar
+    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 list, 1 calendar
     val today = remember { kboToday() }
     val listMonth = remember(selectedDate) { YearMonth.from(selectedDate) }
     val monthDates = remember(listMonth) {
