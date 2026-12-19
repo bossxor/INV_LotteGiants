@@ -65,11 +65,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import com.bossxor.lottegiants.BuildConfig
 import com.bossxor.lottegiants.data.GiantsRepository
-import com.bossxor.lottegiants.data.InstallResult
 import com.bossxor.lottegiants.data.NotificationType
 import com.bossxor.lottegiants.data.TeamSwitcher
-import com.bossxor.lottegiants.data.UpdateCheckResult
-import com.bossxor.lottegiants.data.UpdateChecker
 import com.bossxor.lottegiants.data.descriptionFor
 import com.bossxor.lottegiants.domain.AlertPreset
 import com.bossxor.lottegiants.domain.KBO_TEAMS
@@ -106,12 +103,12 @@ private class SettingsBackupTooLarge : java.io.IOException()
 fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onCheckUpdate: (() -> Unit)? = null,
+    checkingUpdate: Boolean = false,
 ) {
     val context = LocalContext.current
     val store = GiantsRepository.get(context).store
     val scope = rememberCoroutineScope()
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateStatus by remember { mutableStateOf<String?>(null) }
 
     Column(
         Modifier
@@ -312,7 +309,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AlertPreset.entries.forEach { preset ->
-                        ModeChip(preset.label, false) {
+                        ModeChip(preset.label, null) {
                             scope.launch { store.applyAlertPreset(preset) }
                         }
                     }
@@ -543,9 +540,9 @@ fun SettingsScreen(
                     Text("미리보기 (잠시 뒤 실제 알림으로 돌아갑니다)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ModeChip("경기 전", false) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.BEFORE) } }
-                        ModeChip("경기 중", false) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.LIVE) } }
-                        ModeChip("경기 후", false) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.ENDED) } }
+                        ModeChip("경기 전", null) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.BEFORE) } }
+                        ModeChip("경기 중", null) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.LIVE) } }
+                        ModeChip("경기 후", null) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.ENDED) } }
                     }
                     if (nowBar.apiOk && !nowBar.canPost) {
                         Spacer(Modifier.height(6.dp))
@@ -945,67 +942,8 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(12.dp))
                 Button(
-                    onClick = {
-                        scope.launch {
-                            checkingUpdate = true
-                            updateStatus = "업데이트 확인 중…"
-                            val result = withContext(Dispatchers.IO) {
-                                UpdateChecker.check(BuildConfig.VERSION_CODE)
-                            }
-                            when (result) {
-                                is UpdateCheckResult.UpToDate -> {
-                                    checkingUpdate = false
-                                    updateStatus = null
-                                    Toast.makeText(context, "최신 버전입니다.", Toast.LENGTH_SHORT).show()
-                                }
-                                is UpdateCheckResult.Failed -> {
-                                    checkingUpdate = false
-                                    updateStatus = null
-                                    Toast.makeText(
-                                        context,
-                                        "확인 실패: ${result.message}",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                                is UpdateCheckResult.Available -> {
-                                    val info = result.info
-                                    updateStatus =
-                                        "새 버전 ${info.tagName.ifBlank { info.versionCode.toString() }} 다운로드 중…"
-                                    val storeRef = GiantsRepository.get(context).store
-                                    val install = withContext(Dispatchers.IO) {
-                                        UpdateChecker.downloadAndInstall(context, info, storeRef) { downloaded, total ->
-                                            if (total > 0L) {
-                                                val pct = ((downloaded * 100) / total).toInt()
-                                                updateStatus = "업데이트 다운로드 중… $pct%"
-                                            }
-                                        }
-                                    }
-                                    checkingUpdate = false
-                                    when (install) {
-                                        is InstallResult.Launched ->
-                                            updateStatus = "설치 화면으로 이동합니다…"
-                                        is InstallResult.NeedsPermission -> {
-                                            updateStatus = null
-                                            Toast.makeText(
-                                                context,
-                                                "설치 권한을 허용하면 자동으로 설치가 진행됩니다.",
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
-                                        is InstallResult.DownloadFailed -> {
-                                            updateStatus = null
-                                            Toast.makeText(
-                                                context,
-                                                install.message,
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    enabled = !checkingUpdate,
+                    onClick = { onCheckUpdate?.invoke() },
+                    enabled = !checkingUpdate && onCheckUpdate != null,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -1028,16 +966,6 @@ fun SettingsScreen(
         Spacer(Modifier.height(20.dp))
     }
 
-    updateStatus?.let { status ->
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text("업데이트") },
-            text = { Text(status) },
-            confirmButton = {
-                Text("잠시만요…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            },
-        )
-    }
 }
 
 private fun openSamsungSleepSettings(context: android.content.Context) {
@@ -1077,18 +1005,21 @@ private fun AppSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun ModeChip(label: String, selected: Boolean?, onClick: () -> Unit) {
     val shape = RoundedCornerShape(10.dp)
     Text(
         label,
         modifier = Modifier
             .clip(shape)
-            .background(if (selected) LotteRed.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, if (selected) LotteRed else MaterialTheme.colorScheme.outline, shape)
-            .clickable(onClick = onClick)
+            .background(if (selected == true) LotteRed.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, if (selected == true) LotteRed else MaterialTheme.colorScheme.outline, shape)
+            .then(
+                if (selected == null) Modifier.clickable(role = Role.Button, onClick = onClick)
+                else Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            )
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        color = if (selected) LotteRed else MaterialTheme.colorScheme.onSurface,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        color = if (selected == true) LotteRed else MaterialTheme.colorScheme.onSurface,
+        fontWeight = if (selected == true) FontWeight.Bold else FontWeight.Medium,
         fontSize = 13.sp,
     )
 }

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -85,6 +86,7 @@ import com.bossxor.lottegiants.live.NotificationHelper
 import com.bossxor.lottegiants.ui.LotteGiantsTheme
 import com.bossxor.lottegiants.ui.LotteRed
 import com.bossxor.lottegiants.ui.MainViewModel
+import com.bossxor.lottegiants.ui.UpdateLifecycleGate
 import com.bossxor.lottegiants.ui.screens.EntryBoardScreen
 import com.bossxor.lottegiants.ui.screens.LeadersScreen
 import com.bossxor.lottegiants.ui.screens.LiveScreen
@@ -94,6 +96,7 @@ import com.bossxor.lottegiants.ui.screens.ResultsScreen
 import com.bossxor.lottegiants.ui.screens.SettingsScreen
 import com.bossxor.lottegiants.ui.screens.StandingsScreen
 import com.bossxor.lottegiants.ui.screens.TeamHistoryScreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -167,34 +170,92 @@ class MainActivity : ComponentActivity() {
                 val overlayTeamCode by vm.overlayTeamCode.collectAsStateWithLifecycle()
                 val overlayTeamCard by vm.overlayTeamCard.collectAsStateWithLifecycle()
                 val scope = rememberCoroutineScope()
+                var updateBusy by remember { mutableStateOf(false) }
                 var updateStatus by remember { mutableStateOf<String?>(null) }
-                var lastAutoUpdateAt by remember { mutableLongStateOf(0L) }
-                var pendingNeedsResume by remember { mutableStateOf(false) }
+                val updateGate = remember { UpdateLifecycleGate() }
 
-                fun handleInstallResult(result: InstallResult) {
-                    when (result) {
-                        is InstallResult.Launched -> {
-                            pendingNeedsResume = false
-                            updateStatus = "설치 화면에서 「설치」를 눌러주세요."
+                fun finishUpdate(attempt: UpdateLifecycleGate.Attempt, result: InstallResult?) {
+                    val outcome = when (result) {
+                        is InstallResult.Launched -> UpdateLifecycleGate.Outcome.INSTALLER_LAUNCHED
+                        is InstallResult.NeedsPermission -> UpdateLifecycleGate.Outcome.PERMISSION_NEEDED
+                        else -> UpdateLifecycleGate.Outcome.NONE
+                    }
+                    if (!updateGate.finish(attempt, outcome)) return
+                    updateBusy = false
+                    updateStatus = null
+                    val message = when (result) {
+                        is InstallResult.Launched -> "설치 화면에서 「설치」를 눌러주세요."
+                        is InstallResult.NeedsPermission ->
+                            "「출처를 알 수 없는 앱 설치」를 허용한 뒤 앱으로 돌아오면 이어서 설치합니다."
+                        is InstallResult.DownloadFailed -> result.message
+                        null -> null
+                    }
+                    if (message != null && updateGate.started) {
+                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+
+                fun runUpdate(attempt: UpdateLifecycleGate.Attempt, work: suspend () -> InstallResult?) {
+                    updateBusy = true
+                    scope.launch {
+                        try {
+                            finishUpdate(attempt, work())
+                        } catch (failure: CancellationException) {
+                            throw failure
+                        } catch (failure: Exception) {
+                            finishUpdate(attempt, InstallResult.DownloadFailed(failure.message ?: "설치 준비 실패"))
+                        } finally {
+                            if (updateGate.finish(attempt, UpdateLifecycleGate.Outcome.NONE)) {
+                                updateBusy = false
+                                updateStatus = null
+                            }
                         }
-                        is InstallResult.NeedsPermission -> {
-                            pendingNeedsResume = true
-                            updateStatus = null
-                            Toast.makeText(
-                                this@MainActivity,
-                                "「출처를 알 수 없는 앱 설치」를 허용한 뒤 앱으로 돌아오면 이어서 설치합니다.",
-                                Toast.LENGTH_LONG,
-                            ).show()
+                    }
+                }
+
+                fun progressReporter(attempt: UpdateLifecycleGate.Attempt): (Long, Long) -> Unit {
+                    var last = -1
+                    return { downloaded, total ->
+                        if (total > 0L) {
+                            val percent = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                            if (last != percent) {
+                                last = percent
+                                scope.launch {
+                                    if (updateGate.mayShowProgress(attempt)) {
+                                        updateStatus = "업데이트 다운로드 중… ${percent}%"
+                                    }
+                                }
+                            }
                         }
-                        is InstallResult.DownloadFailed -> {
-                            pendingNeedsResume = false
-                            updateStatus = null
-                            Toast.makeText(
-                                this@MainActivity,
-                                result.message,
-                                Toast.LENGTH_LONG,
-                            ).show()
+                    }
+                }
+
+                fun beginManualUpdate() {
+                    val attempt = updateGate.beginManual() ?: return
+                    updateStatus = "업데이트 확인 중…"
+                    runUpdate(attempt) {
+                        val store = GiantsRepository.get(this@MainActivity).store
+                        val progress = progressReporter(attempt)
+                        val result = withContext(Dispatchers.IO) {
+                            UpdateChecker.syncPendingUpdateState(this@MainActivity, store)
+                            if (store.pendingUpdateApkPath().isNotBlank() &&
+                                store.pendingUpdateVersionCode() > BuildConfig.VERSION_CODE
+                            ) {
+                                UpdateChecker.resumePendingInstall(this@MainActivity, store)
+                            } else {
+                                when (val check = UpdateChecker.check(BuildConfig.VERSION_CODE)) {
+                                    is UpdateCheckResult.UpToDate -> null
+                                    is UpdateCheckResult.Failed ->
+                                        InstallResult.DownloadFailed("업데이트 확인 실패: ${check.message}")
+                                    is UpdateCheckResult.Available ->
+                                        UpdateChecker.downloadAndInstall(this@MainActivity, check.info, store, progress)
+                                }
+                            }
                         }
+                        if (result == null && updateGate.mayShowProgress(attempt)) {
+                            Toast.makeText(this@MainActivity, "최신 버전입니다.", Toast.LENGTH_SHORT).show()
+                        }
+                        result
                     }
                 }
 
@@ -206,67 +267,44 @@ class MainActivity : ComponentActivity() {
                                 if (snapshot?.lotteGame?.status == GameStatus.LIVE) {
                                     LiveScoreService.start(this@MainActivity)
                                 }
-                                val now = System.currentTimeMillis()
-                                if (now - lastAutoUpdateAt >= 45_000L) {
-                                    lastAutoUpdateAt = now
-                                    scope.launch {
-                                        val store = GiantsRepository.get(this@MainActivity).store
-                                        val result = withContext(Dispatchers.IO) {
-                                            UpdateChecker.runAutoUpdate(
-                                                this@MainActivity,
-                                                store,
-                                            ) { downloaded, total ->
-                                                if (total > 0L) {
-                                                    val pct = ((downloaded * 100) / total).toInt()
-                                                    updateStatus = "업데이트 다운로드 중… $pct%"
-                                                }
-                                            }
-                                        }
-                                        if (result == null) {
-                                            if (updateStatus?.startsWith("업데이트 다운로드") != true) {
-                                                updateStatus = null
-                                            }
-                                            return@launch
-                                        }
-                                        handleInstallResult(result)
+                                val attempt = updateGate.onStart(SystemClock.elapsedRealtime())
+                                    ?: return@LifecycleEventObserver
+                                runUpdate(attempt) {
+                                    val store = GiantsRepository.get(this@MainActivity).store
+                                    val progress = progressReporter(attempt)
+                                    withContext(Dispatchers.IO) {
+                                        UpdateChecker.syncPendingUpdateState(this@MainActivity, store)
+                                        val needsPermission = store.pendingUpdateApkPath().isNotBlank() &&
+                                            store.pendingUpdateVersionCode() > BuildConfig.VERSION_CODE &&
+                                            !UpdateChecker.canInstallPackages(this@MainActivity)
+                                        // A denied permission is only requested again after an explicit update tap.
+                                        if (needsPermission) null
+                                        else UpdateChecker.runAutoUpdate(this@MainActivity, store, onProgress = progress)
                                     }
                                 }
                             }
                             Lifecycle.Event.ON_RESUME -> {
-                                if (!pendingNeedsResume) return@LifecycleEventObserver
-                                scope.launch {
+                                val attempt = updateGate.onResume() ?: return@LifecycleEventObserver
+                                runUpdate(attempt) {
                                     val store = GiantsRepository.get(this@MainActivity).store
                                     withContext(Dispatchers.IO) {
-                                        UpdateChecker.syncPendingUpdateState(
-                                            this@MainActivity,
-                                            store,
-                                        )
+                                        UpdateChecker.syncPendingUpdateState(this@MainActivity, store)
+                                        if (store.pendingUpdateApkPath().isBlank() ||
+                                            store.pendingUpdateVersionCode() <= BuildConfig.VERSION_CODE ||
+                                            !UpdateChecker.canInstallPackages(this@MainActivity)
+                                        ) {
+                                            null
+                                        } else {
+                                            UpdateChecker.resumePendingInstall(this@MainActivity, store)
+                                        }
                                     }
-                                    val pendingPath = withContext(Dispatchers.IO) {
-                                        store.pendingUpdateApkPath()
-                                    }
-                                    val pendingCode = withContext(Dispatchers.IO) {
-                                        store.pendingUpdateVersionCode()
-                                    }
-                                    if (pendingPath.isBlank() ||
-                                        pendingCode <= BuildConfig.VERSION_CODE ||
-                                        !UpdateChecker.canInstallPackages(this@MainActivity)
-                                    ) {
-                                        pendingNeedsResume = false
-                                        return@launch
-                                    }
-                                    pendingNeedsResume = false
-                                    updateStatus = "업데이트를 이어서 설치합니다…"
-                                    val result = withContext(Dispatchers.IO) {
-                                        UpdateChecker.resumePendingInstall(
-                                            this@MainActivity,
-                                            store,
-                                        )
-                                    }
-                                    handleInstallResult(result)
                                 }
                             }
-                            Lifecycle.Event.ON_STOP -> vm.stopPolling()
+                            Lifecycle.Event.ON_STOP -> {
+                                vm.stopPolling()
+                                updateGate.onStop()
+                                updateStatus = null
+                            }
                             else -> {}
                         }
                     }
@@ -361,6 +399,8 @@ class MainActivity : ComponentActivity() {
                     onOpenTeamHistory = vm::openTeamHistory,
                     onOpenEntryForTeam = vm::openEntryForTeam,
                     onOpenLeadersForTeam = vm::openLeadersForTeam,
+                    onCheckUpdate = ::beginManualUpdate,
+                    checkingUpdate = updateBusy,
                     onExit = { finish() },
                 )
             }
@@ -519,6 +559,8 @@ private fun AppScaffold(
     onOpenTeamHistory: (String) -> Unit,
     onOpenEntryForTeam: (String) -> Unit,
     onOpenLeadersForTeam: (String) -> Unit,
+    onCheckUpdate: () -> Unit,
+    checkingUpdate: Boolean,
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -564,7 +606,7 @@ private fun AppScaffold(
                 onClearPlayer()
             }
             overlay != Overlay.None -> overlay = Overlay.None
-            viewingGame != null -> {
+            viewingGame != null || viewingLoading -> {
                 onBackToLotte()
                 if (returnTab >= 0) {
                     tab = returnTab
@@ -835,6 +877,8 @@ private fun AppScaffold(
                     4 -> SettingsScreen(
                         themeMode = themeMode,
                         onThemeModeChange = onThemeModeChange,
+                        onCheckUpdate = onCheckUpdate,
+                        checkingUpdate = checkingUpdate,
                     )
                 }
             }

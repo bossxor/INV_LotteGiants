@@ -511,11 +511,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         .distinctBy { Triple(it.inning, it.isTopInning, it.seqno) }
                         .sortedByDescending { it.seqno }
                     val representedInnings = latest.pitchLocations.mapTo(mutableSetOf()) { it.inning }
-                    val pitches = if (latest === seed) {
-                        expanded.pitchLocations.ifEmpty { latest.pitchLocations }
-                    } else {
-                        expanded.pitchLocations.filter { it.inning !in representedInnings } + latest.pitchLocations
-                    }
+                    val pitches = expanded.pitchLocations.filter { it.inning !in representedInnings } +
+                        latest.pitchLocations
                     val withHistory = latest.copy(recentTexts = texts, pitchLocations = pitches)
                     when (target.slot) {
                         RelaySlot.OVERLAY -> _viewingGame.value = withHistory

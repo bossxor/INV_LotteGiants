@@ -6,7 +6,6 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import com.bossxor.lottegiants.data.GiantsRepository
-import com.bossxor.lottegiants.data.UpdateChecker
 import com.bossxor.lottegiants.domain.IMAGE_USER_AGENT
 import com.bossxor.lottegiants.domain.imageRefererForHost
 import com.bossxor.lottegiants.domain.shouldPostLiveNotification
@@ -34,7 +33,6 @@ class GiantsApp : Application(), ImageLoaderFactory {
         runCatching { GameSchedulerWorker.enqueue(this) }
         runCatching { GameSchedulerWorker.scheduleKboDayRollover(this) }
         AlertBootstrap.runAsync(this)
-        UpdateChecker.prefetch(this)
         scope.launch {
             val repo = GiantsRepository.get(this@GiantsApp)
             runCatching { repo.store.migrateToScorecardModeIfNeeded() }

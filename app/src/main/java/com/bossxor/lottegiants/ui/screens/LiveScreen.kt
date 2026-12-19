@@ -65,6 +65,7 @@ import com.bossxor.lottegiants.domain.GameStatus
 import com.bossxor.lottegiants.domain.LOTTE_TEAM_CODE
 import com.bossxor.lottegiants.domain.LineupSlot
 import com.bossxor.lottegiants.domain.LiveSnapshot
+import com.bossxor.lottegiants.domain.relayPitchLocations
 import com.bossxor.lottegiants.domain.LotteGameInfo
 import com.bossxor.lottegiants.domain.toZone
 import com.bossxor.lottegiants.domain.belongsToKboToday
@@ -1596,7 +1597,7 @@ private fun RelayTab(g: LotteGameInfo, snapshot: LiveSnapshot? = null, onRetry: 
     SectionCard {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             SectionHeader("투구 뷰 · 존 차트")
-            val pitches = g.pitchLocations.ifEmpty { snapshot?.pitchLocations.orEmpty() }
+            val pitches = relayPitchLocations(g, snapshot)
             if (pitches.isEmpty()) {
                 Text(
                     "투구 추적 데이터가 아직 없습니다. (경기 중·종료 후 표시)",
