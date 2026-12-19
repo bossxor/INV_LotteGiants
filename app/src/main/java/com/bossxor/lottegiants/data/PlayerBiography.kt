@@ -101,8 +101,8 @@ internal fun parseNaverBiography(html: String, expectedName: String, birth: Stri
     if (!module.contains("alt=\"$expectedName\"") && !module.contains("data-title=\"$expectedName\"")) return null
     val born = Regex("""(?s)<dt[^>]*>.*?출생</dt>\s*<dd[^>]*>(.*?)</dd>""")
         .find(module)?.groupValues?.get(1)?.let(::biographyText).orEmpty()
-    val digits = birth.filter(Char::isDigit)
-    if (digits.length != 8 || !born.filter(Char::isDigit).startsWith(digits)) return null
+    val expectedBirth = playerBirthDate(birth) ?: return null
+    if (playerBirthDate(born) != expectedBirth) return null
     fun section(marker: String): String {
         val start = module.indexOf("cm_content_area _cm_content_area_$marker")
         if (start < 0) return ""
@@ -120,8 +120,12 @@ internal fun parseNaverBiography(html: String, expectedName: String, birth: Stri
     return PlayerBiography(birth, education, careers)
 }
 
+private val compactBirthDate = Regex("""^(\d{4})(\d{2})(\d{2})(?!\d)""")
+private val separateBirthDate = Regex("""^(\d{4})(?:\s*[.\-/년]\s*|\s+)(\d{1,2})(?:\s*[.\-/월]\s*|\s+)(\d{1,2})(?!\d)""")
+
 fun playerBirthDate(raw: String): LocalDate? {
-    val match = Regex("""(\d{4})\D*(\d{2})\D*(\d{2})""").find(raw.trim()) ?: return null
+    val text = raw.trim()
+    val match = compactBirthDate.find(text) ?: separateBirthDate.find(text) ?: return null
     return runCatching { LocalDate.of(match.groupValues[1].toInt(), match.groupValues[2].toInt(),
         match.groupValues[3].toInt()) }.getOrNull()
 }

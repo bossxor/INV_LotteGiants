@@ -62,4 +62,19 @@ class TeamHistoryControllerTest {
         assertNull(history.selection.value?.cardFor("LT"))
         assertNull(history.selection.value?.cardFor("SS"))
     }
+    @Test fun offlineFailureIsACompletedStateAndRetryRecovers() = runBlocking {
+        var offline = true
+        val history = TeamHistoryController(this) { _: String ->
+            if (offline) error("offline")
+            5
+        }
+        val first = history.open("SS")
+        val pending = history.selection.value
+        first.join()
+        val failed = history.selection.value
+        org.junit.Assert.assertNotEquals(pending, failed)
+        offline = false
+        history.open("SS").join()
+        assertEquals(5, history.selection.value?.cardFor("SS"))
+    }
 }

@@ -17,6 +17,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,6 +39,9 @@ fun TeamHistoryScreen(
     onBack: () -> Unit,
     teamCode: String = LOTTE_TEAM_CODE,
     teamCard: LotteTeamCard? = null,
+    seasonLoading: Boolean = false,
+    seasonFailed: Boolean = false,
+    onRetrySeason: () -> Unit = {},
 ) {
     val code = teamCode.ifBlank { LOTTE_TEAM_CODE }
     Column(
@@ -75,7 +79,16 @@ fun TeamHistoryScreen(
                 }
             }
         }
-        if (teamCard != null && (teamCard.currentRank > 0 || teamCard.streak.isNotBlank())) {
+        if (seasonLoading || seasonFailed) {
+            Spacer(Modifier.height(12.dp))
+            SectionCard {
+                Column {
+                    Text("시즌 현황", fontWeight = FontWeight.Bold)
+                    Text(if (seasonLoading) "시즌 현황 확인 중" else "시즌 현황을 가져오지 못했습니다.")
+                    if (seasonFailed) TextButton(onClick = onRetrySeason) { Text("다시 시도") }
+                }
+            }
+        } else if (teamCard != null && (teamCard.currentRank > 0 || teamCard.streak.isNotBlank())) {
             Spacer(Modifier.height(12.dp))
             SectionCard {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

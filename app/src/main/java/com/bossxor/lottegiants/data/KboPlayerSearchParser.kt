@@ -116,17 +116,18 @@ object KboPlayerSearchParser {
     }
 
     /**
-     * 선수조회(구단 전체) 기준으로 등록현황을 합친다. 등록현황엔 선수코드가 없어 키로 합치면 1군이 중복된다.
-     * 선수조회가 비면 등록현황 그대로. 이름이 하나뿐인 경우에만 빈 등번호를 채운다(동명이인 오부착 방지).
+     * 전체 명단을 기준으로 한다. 등록현황의 이름만 같아서는 다른 동명이인일 수 있다.
+     * 번호 보완에는 동일 공식 선수 코드와 이름이 확인된 단일 행만 쓴다.
      */
     fun mergeWithRegister(search: List<EntryPlayer>, register: List<EntryPlayer>): List<EntryPlayer> {
         if (search.isEmpty()) return register
-        val regByName = register.groupBy { it.name }
-        val searchNameCount = search.groupingBy { it.name }.eachCount()
-        return search.map { p ->
-            if (p.backNumber.isNotBlank() || searchNameCount[p.name] != 1) return@map p
-            val back = regByName[p.name]?.singleOrNull()?.backNumber.orEmpty()
-            if (back.isBlank()) p else p.copy(backNumber = back)
+        val registrationByCode = register.filter { it.playerCode.isNotBlank() }.groupBy { it.playerCode }
+        return search.map { player ->
+            if (player.backNumber.isNotBlank() || player.playerCode.isBlank()) return@map player
+            val approved = registrationByCode[player.playerCode]?.singleOrNull()
+                ?.takeIf { it.name == player.name }
+            val number = printedJersey(approved?.backNumber)
+            if (number.isBlank()) player else player.copy(backNumber = number)
         }
     }
 

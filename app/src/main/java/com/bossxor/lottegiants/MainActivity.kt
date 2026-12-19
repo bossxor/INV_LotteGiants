@@ -154,10 +154,12 @@ class MainActivity : ComponentActivity() {
                 val dayGamesLoading by vm.dayGamesLoading.collectAsStateWithLifecycle()
                 val daySchedule by vm.daySchedule.collectAsStateWithLifecycle()
                 val selectedDate by vm.selectedDate.collectAsStateWithLifecycle()
+                val resultsToday by vm.resultsToday.collectAsStateWithLifecycle()
                 val secondsUntilRefresh by vm.secondsUntilRefresh.collectAsStateWithLifecycle()
                 val isRefreshing by vm.isRefreshing.collectAsStateWithLifecycle()
-                val monthGames by vm.monthGames.collectAsStateWithLifecycle()
+                val monthState by vm.monthSchedule.collectAsStateWithLifecycle()
                 val calendarMonth by vm.calendarMonth.collectAsStateWithLifecycle()
+                val monthForScreen = monthState.takeIf { it.month == calendarMonth }
                 val weather by vm.weather.collectAsStateWithLifecycle()
                 val entryDate by vm.entryDate.collectAsStateWithLifecycle()
                 val dayEntry by vm.dayEntry.collectAsStateWithLifecycle()
@@ -369,14 +371,18 @@ class MainActivity : ComponentActivity() {
                     dayGamesLoading = dayGamesLoading,
                     daySchedule = daySchedule,
                     selectedDate = selectedDate,
+                    resultsToday = resultsToday,
                     onSelectDate = vm::selectDate,
                     secondsUntilRefresh = secondsUntilRefresh,
                     isRefreshing = isRefreshing,
                     onRefresh = vm::refreshNow,
                     onRefreshStandings = vm::refreshStandings,
                     onRefreshDayGames = vm::refreshDayGames,
-                    monthGames = monthGames,
+                    monthGames = monthForScreen?.games.orEmpty(),
                     calendarMonth = calendarMonth,
+                    monthSchedulePhase = monthForScreen?.phase ?: com.bossxor.lottegiants.ui.GameLoadPhase.LOADING,
+                    unverifiedMonthDays = monthForScreen?.unverifiedDays ?: 0,
+                    onRetryMonth = { vm.loadMonthGames(calendarMonth) },
                     onSelectMonth = vm::selectCalendarMonth,
                     weather = weather,
                     entryDate = entryDate,
@@ -413,6 +419,7 @@ class MainActivity : ComponentActivity() {
                     onOpenGame = vm::openGame,
                     onBackToLotte = vm::backToLotte,
                     onNeedFullRelay = vm::ensureFullRelay,
+                    incompleteRelayGame = vm.incompleteRelayGame.collectAsStateWithLifecycle().value,
                     resultsTeamCode = resultsTeamCode,
                     myTeamCode = myTeamCode,
                     onSelectResultsTeam = vm::setResultsTeam,
@@ -551,6 +558,7 @@ private fun AppScaffold(
     dayGamesLoading: Boolean,
     daySchedule: DayScheduleStatus,
     selectedDate: java.time.LocalDate,
+    resultsToday: java.time.LocalDate,
     onSelectDate: (java.time.LocalDate) -> Unit,
     secondsUntilRefresh: Int,
     isRefreshing: Boolean,
@@ -559,6 +567,9 @@ private fun AppScaffold(
     onRefreshDayGames: () -> Unit,
     monthGames: List<com.bossxor.lottegiants.domain.MiniGame>,
     calendarMonth: java.time.YearMonth,
+    monthSchedulePhase: com.bossxor.lottegiants.ui.GameLoadPhase,
+    unverifiedMonthDays: Int,
+    onRetryMonth: () -> Unit,
     onSelectMonth: (java.time.YearMonth) -> Unit,
     weather: com.bossxor.lottegiants.domain.StadiumWeather?,
     entryDate: java.time.LocalDate,
@@ -593,6 +604,7 @@ private fun AppScaffold(
     onOpenGame: (String) -> Unit,
     onBackToLotte: () -> Unit,
     onNeedFullRelay: (String) -> Unit,
+    incompleteRelayGame: String?,
     resultsTeamCode: String,
     myTeamCode: String,
     onSelectResultsTeam: (String) -> Unit,
@@ -626,7 +638,7 @@ private fun AppScaffold(
     var returnTab by rememberSaveable { mutableIntStateOf(-1) }
     var overlay by rememberSaveable { mutableStateOf(if (openEntry) Overlay.EntryBoard else Overlay.None) }
     var handledOpenNonce by rememberSaveable { mutableIntStateOf(0) }
-    var showPlayerSheet by remember { mutableStateOf(false) }
+    var showPlayerSheet by rememberSaveable { mutableStateOf(false) }
     var lastBackAt by remember { mutableLongStateOf(0L) }
     var showOnboarding by rememberSaveable { mutableStateOf(false) }
     var closedOnboardingThisVisit by rememberSaveable { mutableStateOf(false) }
@@ -755,6 +767,9 @@ private fun AppScaffold(
                     onBack = { overlay = Overlay.None },
                     teamCode = overlayTeamCode,
                     teamCard = overlayTeamCard?.cardFor(overlayTeamCode),
+                    seasonLoading = overlayTeamCard?.takeIf { it.teamCode == overlayTeamCode }?.loading == true,
+                    seasonFailed = overlayTeamCard?.takeIf { it.teamCode == overlayTeamCode }?.failed == true,
+                    onRetrySeason = { onOpenTeamHistory(overlayTeamCode) },
                 )
                 Overlay.EntryBoard -> EntryBoardScreen(
                     selectedDate = entryDate,
@@ -861,6 +876,7 @@ private fun AppScaffold(
                             }
                         },
                         onNeedFullRelay = onNeedFullRelay,
+                        incompleteRelayGame = incompleteRelayGame,
                         initialDetailTab = openDetailTab,
                         detailFocusGameId = openGameId,
                         onDetailFocusConsumed = onDetailFocusConsumed,
@@ -868,12 +884,16 @@ private fun AppScaffold(
                     )
                     1 -> ResultsScreen(
                         selectedDate = selectedDate,
+                        today = resultsToday,
                         games = dayGames,
                         loading = dayGamesLoading,
                         daySchedule = daySchedule,
                         onSelectDate = onSelectDate,
                         calendarMonth = calendarMonth,
                         monthGames = monthGames,
+                        monthSchedulePhase = monthSchedulePhase,
+                        unverifiedMonthDays = unverifiedMonthDays,
+                        onRetryMonth = onRetryMonth,
                         onSelectMonth = onSelectMonth,
                         onRefresh = onRefreshDayGames,
                         refreshing = isRefreshing,
@@ -898,15 +918,11 @@ private fun AppScaffold(
                         playersTeamCode = playersTeamCode,
                         myTeamCode = myTeamCode,
                         loading = jerseyLoading,
-                        refreshing = isRefreshing && jerseyLoading,
+                        refreshing = jerseyLoading && jerseyPlayers.isNotEmpty(),
                         onSelectTeam = onSelectPlayersTeam,
                         onRefresh = onRefreshJersey,
                         onAppear = onNeedPlayersTab,
                         onRemoveFavorite = onRemoveFavorite,
-                        onOpenPlayerSearch = {
-                            onOpenLeadersForTeam(myTeamCode)
-                            overlay = Overlay.Leaders
-                        },
                         onFavoriteClick = { fav ->
                             showPlayerSheet = true
                             onRosterPlayerClick(

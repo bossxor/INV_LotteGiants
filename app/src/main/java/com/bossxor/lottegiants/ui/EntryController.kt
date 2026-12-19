@@ -31,6 +31,10 @@ internal class EntryController(
     val dates = MutableStateFlow<Set<LocalDate>>(emptySet())
     val recent = MutableStateFlow<List<EntryDayResult>>(emptyList())
     private var team = LOTTE_TEAM_CODE
+    private val confirmedDetails = mutableMapOf<LocalDate, Boolean>()
+    private val confirmedNoChanges = mutableSetOf<LocalDate>()
+    private val latestConfirmedEvidence = mutableMapOf<LocalDate, Long>()
+    private var evidenceSequence = 0L
     private val bootstrap = LatestRequest(scope)
     private val days = LatestRequest(scope)
     private val months = LatestRequest(scope)
@@ -38,20 +42,26 @@ internal class EntryController(
 
     fun open(code: String) {
         bootstrap.cancel(); days.cancel(); months.cancel(); recentDays.cancel()
-        if (team != code) dates.value = emptySet()
+        if (team != code) {
+            dates.value = emptySet()
+            confirmedNoChanges.clear()
+            latestConfirmedEvidence.clear()
+        }
         team = code
+        confirmedDetails.clear()
         val now = today()
         date.value = now
-        load(now)
         recent.value = (0..6).map { EntryDayResult(now.minusDays(it.toLong())) }
+        load(now)
         recentDays.launch {
             val limit = Semaphore(3)
             coroutineScope {
                 recent.value.map { pending ->
                     async {
                         limit.withPermit {
+                            val evidence = ++evidenceSequence
                             val outcome = result { fetchDay(pending.date, code) }
-                            publishRecent(EntryDayResult(pending.date, outcome.getOrNull(), outcome.isFailure))
+                            publishRecent(EntryDayResult(pending.date, outcome.getOrNull(), outcome.isFailure), evidence)
                         }
                     }
                 }.awaitAll()
@@ -77,31 +87,49 @@ internal class EntryController(
         failed.value = false
         changes.value = null
         try {
+            val evidence = ++evidenceSequence
             val outcome = result { fetchDay(value, code) }
             changes.value = outcome.getOrNull()
             failed.value = outcome.isFailure
-            publishRecent(EntryDayResult(value, outcome.getOrNull(), outcome.isFailure))
+            publishRecent(EntryDayResult(value, outcome.getOrNull(), outcome.isFailure), evidence, selectedDetail = true)
             loading.value = false
             // 공시 인원은 먼저 보여 주고 상세 연결용 선수 코드는 별도로 보완한다.
             if (outcome.isSuccess) result { enrichDay(value, code) }.onSuccess { enriched ->
                 if (enriched != null) {
                     changes.value = enriched
-                    publishRecent(EntryDayResult(value, enriched))
+                    publishRecent(EntryDayResult(value, enriched), evidence, selectedDetail = true)
                 }
             }
         } finally { if (isCurrent) loading.value = false }
     }
 
-    private fun publishRecent(day: EntryDayResult) {
-        // 중복 조회의 늦은 실패가 이미 확인한 공식 공시를 지우지 않는다.
+    private fun publishRecent(day: EntryDayResult, evidence: Long, selectedDetail: Boolean = false) {
+        // The selected detail is authoritative; duplicate background lookups cannot contradict it.
+        if (!selectedDetail && day.date in confirmedDetails) return
+        val previousEvidence = latestConfirmedEvidence[day.date] ?: 0L
+        if (!selectedDetail && evidence < previousEvidence) return
+        val hasChanges = day.changes?.hasChanges
+        if (!day.failed && hasChanges != null) {
+            latestConfirmedEvidence[day.date] = maxOf(evidence, previousEvidence)
+            if (selectedDetail) confirmedDetails[day.date] = hasChanges
+            if (hasChanges) {
+                confirmedNoChanges.remove(day.date)
+                dates.value = dates.value + day.date
+            } else {
+                confirmedNoChanges.add(day.date)
+                dates.value = dates.value - day.date
+            }
+        }
         recent.value = recent.value.map {
             if (it.date != day.date || (day.failed && it.changes != null)) it else day
         }
-        if (day.changes?.hasChanges == true) dates.value = dates.value + day.date
     }
 
     private fun prefetch(month: YearMonth) = months.launch {
         val code = team
-        result { fetchDates(month, code) }.onSuccess { dates.value = dates.value + it }
+        result { fetchDates(month, code) }.onSuccess { fetched ->
+            // A coarse monthly summary may not restore a day which was confirmed empty.
+            dates.value = dates.value + (fetched - confirmedNoChanges)
+        }
     }
 }

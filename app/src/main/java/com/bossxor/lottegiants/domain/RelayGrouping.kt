@@ -59,7 +59,8 @@ fun groupRelayByOut(texts: List<RelayText>): List<RelayOutBlock> {
         val recorded = t.out
         val before = when {
             recorded == null -> outsBefore
-            recorded > outsBefore -> outsBefore
+            recorded > outsBefore && isOutMakingPlay(t.text) ->
+                maxOf(outsBefore, recorded - outDelta(t.text))
             else -> recorded
         }.coerceIn(0, 3)
         outsBefore = when {

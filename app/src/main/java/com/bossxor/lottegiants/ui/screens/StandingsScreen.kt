@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bossxor.lottegiants.domain.hasSeasonTrend
 import com.bossxor.lottegiants.domain.LOTTE_TEAM_CODE
 import com.bossxor.lottegiants.ui.GameLoadPhase
 import com.bossxor.lottegiants.ui.resolveStandingsBase
@@ -239,7 +240,7 @@ fun StandingsScreen(
             }
 
             // ── 섹션 1: 롯데 시즌 트렌드 ──
-            if (teamCard != null && (teamCard.currentRank > 0 || teamCard.rankHistory.isNotEmpty() || teamCard.streak.isNotBlank())) {
+            if (teamCard != null && teamCard.hasSeasonTrend()) {
                 item {
                     SectionHeader(
                         title = "$focusName 시즌 트렌드",

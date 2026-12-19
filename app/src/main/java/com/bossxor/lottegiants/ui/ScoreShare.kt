@@ -12,18 +12,36 @@ import com.bossxor.lottegiants.domain.LotteGameInfo
 import com.bossxor.lottegiants.domain.focusName
 import com.bossxor.lottegiants.domain.inningLabel
 import java.io.File
+import java.io.IOException
+import android.widget.Toast
 
 object ScoreShare {
 
     fun share(context: Context, game: LotteGameInfo) {
         val deepLink = "sajik://game/${game.gameId}?tab=relay"
         val caption = buildCaption(game) + "\n#집관\n$deepLink"
-        val bitmap = renderBoard(game)
-        val dir = File(context.cacheDir, "shares").apply { mkdirs() }
-        val file = File(dir, "sajik-score.png")
-        file.outputStream().use { out ->
-            bitmap.compress(Bitmap.CompressFormat.PNG, 92, out)
+        try {
+            val dir = File(context.cacheDir, "shares")
+            val file = ShareImageCache.write(dir) { out ->
+                val bitmap = renderBoard(game)
+                try {
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 92, out)) {
+                        throw IOException("Score image encoding failed")
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+            openImageChooser(context, file, caption)
+        } catch (_: IOException) {
+            Toast.makeText(context, "이미지를 준비하지 못해 점수만 공유합니다.", Toast.LENGTH_LONG).show()
+            shareText(context, "점수 공유", caption)
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(context, "공유할 앱을 찾지 못했습니다.", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun openImageChooser(context: Context, file: File, caption: String) {
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -45,7 +63,11 @@ object ScoreShare {
             putExtra(Intent.EXTRA_SUBJECT, subject)
             putExtra(Intent.EXTRA_TEXT, body)
         }
-        context.startActivity(Intent.createChooser(send, subject))
+        try {
+            context.startActivity(Intent.createChooser(send, subject))
+        } catch (_: android.content.ActivityNotFoundException) {
+            Toast.makeText(context, "공유할 앱을 찾지 못했습니다.", Toast.LENGTH_LONG).show()
+        }
     }
 
     /** 캡션·보드 부제에 공통으로 쓰는 한 줄 요약. */

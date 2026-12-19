@@ -5,7 +5,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal data class TeamHistorySelection<T>(val teamCode: String, val card: T? = null) {
+internal data class TeamHistorySelection<T>(
+    val teamCode: String, val card: T? = null, val loading: Boolean = true, val failed: Boolean = false,
+) {
     fun cardFor(requestedTeam: String): T? = card.takeIf { requestedTeam == teamCode }
 }
 
@@ -22,7 +24,9 @@ internal class TeamHistoryController<T>(
         _selection.value = TeamHistorySelection(teamCode)
         return requests.launch {
             result { fetch(teamCode) }.onSuccess { card ->
-                _selection.value = TeamHistorySelection(teamCode, card)
+                _selection.value = TeamHistorySelection(teamCode, card, loading = false)
+            }.onFailure {
+                _selection.value = TeamHistorySelection(teamCode, loading = false, failed = true)
             }
         }
     }

@@ -1,6 +1,9 @@
 package com.bossxor.lottegiants.ui
 
 import com.bossxor.lottegiants.domain.POSTSEASON_SR_IDS
+import com.bossxor.lottegiants.domain.MiniGame
+import com.bossxor.lottegiants.domain.involvesTeam
+import com.bossxor.lottegiants.domain.teamCodeToName
 import com.bossxor.lottegiants.domain.naverGameIdFor
 import java.time.LocalDate
 
@@ -29,6 +32,29 @@ internal fun <T> daySchedulePresentation(
     }
     return DaySchedulePresentation(phase, games)
 }
+
+internal fun filterResultGames(games: List<MiniGame>, teamCode: String): List<MiniGame> =
+    if (teamCode.isBlank()) games else games.filter { it.involvesTeam(teamCode) }
+
+internal data class TeamSeasonSelection(val games: List<MiniGame>, val usesSeasonData: Boolean)
+
+internal fun teamSeasonSelection(
+    seasonGames: List<MiniGame>,
+    monthGames: List<MiniGame>,
+    teamCode: String,
+    seasonIncomplete: Boolean,
+): TeamSeasonSelection {
+    val season = filterResultGames(seasonGames, teamCode)
+    return if (season.isEmpty() && (seasonGames.isEmpty() || seasonIncomplete)) {
+        TeamSeasonSelection(filterResultGames(monthGames, teamCode), usesSeasonData = false)
+    } else {
+        TeamSeasonSelection(season, usesSeasonData = true)
+    }
+}
+
+internal fun calendarNoGamesMessage(teamCode: String): String =
+    teamCodeToName(teamCode).takeIf { teamCode.isNotBlank() && it.isNotBlank() }
+        ?.let { "${it} 경기가 없습니다." } ?: "경기가 없습니다."
 
 internal fun isSeasonResults(calendarMode: Boolean, teamCode: String): Boolean =
     !calendarMode && teamCode.isNotBlank()

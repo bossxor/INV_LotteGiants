@@ -76,6 +76,19 @@ class SnapshotCoordinatorTest {
         c.refresh(SnapshotKind.LIVE, true, 4000) { snapshot(2) }
         assertNull(c.fresh(SnapshotKind.FULL, 60000)); assertNotNull(c.fresh(SnapshotKind.LIVE, 4000))
     }
+    @Test fun offlineRetentionDoesNotRenewFreshnessOrWriteTheSnapshotAgain() = runBlocking {
+        val old = snapshot(2)
+        disk = old
+        val c = coordinator()
+        val failure = runCatching {
+            c.refresh(SnapshotKind.FULL, true, 4000) { throw StaleLiveSnapshot(old) }
+        }.exceptionOrNull() as StaleLiveSnapshot
+        assertEquals(old, failure.snapshot)
+        assertEquals(old, c.latest())
+        assertEquals(0, writes)
+        assertNull(c.fresh(SnapshotKind.FULL, 4000))
+        assertNull(c.fresh(SnapshotKind.LIVE, 4000))
+    }
     @Test fun staleRelaySequenceCannotRegressCurrentGame() = runBlocking {
         val c = coordinator()
         fun at(seq: Int, score: Int) = snapshot(score).let { it.copy(lotteGame = it.lotteGame!!.copy(recentTexts = listOf(RelayText(seq, "", 1, 1, true)))) }
