@@ -86,6 +86,7 @@ object UpdateChecker {
         .followSslRedirects(true)
         .build()
     private val autoMutex = Mutex()
+    private val pendingArchiveMutex = Mutex()
     @Volatile private var lastAutoAt = 0L
     private const val AUTO_RECHECK_MS = 45_000L
 
@@ -325,19 +326,31 @@ object UpdateChecker {
         return if (m.find()) m.group(1)?.toIntOrNull() ?: 0 else 0
     }
 
-    /** 설치 완료·APK 손상 시 pending 상태 정리 */
-    suspend fun syncPendingUpdateState(context: Context, store: SnapshotStore) {
-        val pendingCode = store.pendingUpdateVersionCode()
-        if (pendingCode > 0 && BuildConfig.VERSION_CODE >= pendingCode) {
-            store.clearPendingUpdate()
-            updateFile(context).delete()
-            return
+    private data class PendingArchive(val path: String, val code: Int)
+
+    private suspend fun readPendingArchive(store: SnapshotStore): PendingArchive =
+        pendingArchiveMutex.withLock {
+            PendingArchive(store.pendingUpdateApkPath(), store.pendingUpdateVersionCode())
         }
-        val path = store.pendingUpdateApkPath()
-        if (path.isBlank()) return
-        val file = File(path)
-        if (!file.exists() || file.length() < 1024L) {
-            store.clearPendingUpdate()
+
+    private suspend fun clearPendingArchiveIfCurrent(store: SnapshotStore, expected: PendingArchive) =
+        pendingArchiveMutex.withLock {
+            if (store.pendingUpdateApkPath() == expected.path &&
+                store.pendingUpdateVersionCode() == expected.code
+            ) {
+                store.clearPendingUpdate()
+            }
+        }
+
+    /** Forget invalid/installed pending metadata, but never unlink a file an installer could be holding. */
+    suspend fun syncPendingUpdateState(context: Context, store: SnapshotStore) {
+        val pending = readPendingArchive(store)
+        if (pending.path.isBlank()) return
+        val file = UpdateApkFiles(context.cacheDir).pendingFile(pending.path)
+        if ((pending.code > 0 && BuildConfig.VERSION_CODE >= pending.code) ||
+            file == null || !file.isFile || file.length() < 1024L
+        ) {
+            clearPendingArchiveIfCurrent(store, pending)
         }
     }
 
@@ -372,13 +385,10 @@ object UpdateChecker {
             }
             lastAutoAt = now
             syncPendingUpdateState(context, store)
-            val pendingPath = store.pendingUpdateApkPath()
-            val pendingCode = store.pendingUpdateVersionCode()
-            if (pendingPath.isNotBlank() &&
-                pendingCode > BuildConfig.VERSION_CODE &&
-                File(pendingPath).exists()
-            ) {
-                Log.i(TAG, "resume pending update code=$pendingCode")
+            val pending = readPendingArchive(store)
+            val pendingFile = UpdateApkFiles(context.cacheDir).pendingFile(pending.path)
+            if (pending.code > BuildConfig.VERSION_CODE && pendingFile?.isFile == true) {
+                Log.i(TAG, "resume pending update code=${pending.code}")
                 return@withContext resumePendingInstall(context, store)
             }
             when (val check = check(BuildConfig.VERSION_CODE)) {
@@ -462,9 +472,6 @@ object UpdateChecker {
         )
     }
 
-    private fun updateFile(context: Context): File =
-        File(File(context.cacheDir, "updates").apply { mkdirs() }, "update.apk")
-
     /**
      * APK 다운로드 후 앱 내부 PackageInstaller 세션으로 설치.
      * 권한이 없으면 APK를 먼저 받은 뒤 설정 화면을 열고 [InstallResult.NeedsPermission]을 반환한다.
@@ -475,27 +482,35 @@ object UpdateChecker {
         store: SnapshotStore? = null,
         onProgress: ((downloaded: Long, total: Long) -> Unit)? = null,
     ): InstallResult = withContext(Dispatchers.IO) {
+        val files = UpdateApkFiles(context.cacheDir)
+        var candidate: File? = null
+        var retained = false
         try {
             val out = downloadApk(context, info.apkUrl, onProgress)
                 ?: return@withContext InstallResult.DownloadFailed("APK 다운로드에 실패했습니다.")
+            candidate = out
             val archiveError = updateArchiveError(context, out, info.versionCode)
-            if (archiveError != null) {
-                store?.clearPendingUpdate()
-                out.delete()
-                return@withContext InstallResult.DownloadFailed(archiveError)
+            if (archiveError != null) return@withContext InstallResult.DownloadFailed(archiveError)
+            if (store != null) {
+                // Once published, this path can be handed to Android by a resume.
+                // Even if the DataStore call is interrupted after committing, keep the archive.
+                retained = true
+                pendingArchiveMutex.withLock { store.setPendingUpdate(out.absolutePath, info.versionCode) }
             }
-            store?.setPendingUpdate(out.absolutePath, info.versionCode)
             if (!canInstallPackages(context)) {
                 withContext(Dispatchers.Main) {
                     openInstallPermissionSettings(context)
                 }
                 return@withContext InstallResult.NeedsPermission
             }
+            retained = true
             launchInstall(context, out)
             InstallResult.Launched
         } catch (e: Exception) {
             Log.e(TAG, "downloadAndInstall failed", e)
             InstallResult.DownloadFailed(e.message ?: "설치 준비 실패")
+        } finally {
+            if (!retained) candidate?.let(files::discardDownload)
         }
     }
 
@@ -504,19 +519,18 @@ object UpdateChecker {
         context: Context,
         store: SnapshotStore,
     ): InstallResult = withContext(Dispatchers.IO) {
-        val path = store.pendingUpdateApkPath()
-        if (path.isBlank()) {
+        val pending = readPendingArchive(store)
+        if (pending.path.isBlank()) {
             return@withContext InstallResult.DownloadFailed("대기 중인 업데이트가 없습니다.")
         }
-        val file = File(path)
-        if (!file.exists() || file.length() < 1024L) {
-            store.clearPendingUpdate()
+        val file = UpdateApkFiles(context.cacheDir).pendingFile(pending.path)
+        if (file == null || !file.isFile || file.length() < 1024L) {
+            clearPendingArchiveIfCurrent(store, pending)
             return@withContext InstallResult.DownloadFailed("다운로드된 APK를 찾을 수 없습니다.")
         }
-        val archiveError = updateArchiveError(context, file, store.pendingUpdateVersionCode())
+        val archiveError = updateArchiveError(context, file, pending.code)
         if (archiveError != null) {
-            store.clearPendingUpdate()
-            file.delete()
+            clearPendingArchiveIfCurrent(store, pending)
             return@withContext InstallResult.DownloadFailed(archiveError)
         }
         if (!canInstallPackages(context)) {
@@ -543,34 +557,36 @@ object UpdateChecker {
             }
             val body = resp.body ?: return null
             val total = body.contentLength()
-            val out = updateFile(context)
-            if (out.exists()) out.delete()
-            val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-            body.byteStream().use { input ->
-                out.outputStream().use { output ->
-                    val buf = ByteArray(DEFAULT_BUFFER_SIZE)
-                    var read: Int
-                    var downloaded = 0L
-                    var lastPct = -1
-                    while (input.read(buf).also { read = it } != -1) {
-                        output.write(buf, 0, read)
-                        downloaded += read
-                        if (onProgress != null && total > 0L) {
-                            val pct = ((downloaded * 100) / total).toInt()
-                            if (pct != lastPct && (pct == 100 || pct - lastPct >= 2)) {
-                                lastPct = pct
-                                val d = downloaded
-                                mainHandler.post { onProgress(d, total) }
+            val files = UpdateApkFiles(context.cacheDir)
+            val out = files.createDownload()
+            var complete = false
+            try {
+                val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+                body.byteStream().use { input ->
+                    out.outputStream().use { output ->
+                        val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                        var read: Int
+                        var downloaded = 0L
+                        var lastPct = -1
+                        while (input.read(buf).also { read = it } != -1) {
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            if (onProgress != null && total > 0L) {
+                                val pct = ((downloaded * 100) / total).toInt()
+                                if (pct != lastPct && (pct == 100 || pct - lastPct >= 2)) {
+                                    lastPct = pct
+                                    val d = downloaded
+                                    mainHandler.post { onProgress(d, total) }
+                                }
                             }
                         }
                     }
                 }
+                complete = files.isCompleteDownload(out, total)
+                return if (complete) out else null
+            } finally {
+                if (!complete) files.discardDownload(out)
             }
-            if (out.length() < 1024L) {
-                out.delete()
-                return null
-            }
-            return out
         }
     }
 

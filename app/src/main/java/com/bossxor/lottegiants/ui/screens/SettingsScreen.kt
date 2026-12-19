@@ -46,9 +46,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -462,7 +466,19 @@ fun SettingsScreen(
         Spacer(Modifier.height(8.dp))
         val liveEnabled by store.liveScoreEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
         val liveMode by store.liveDisplayModeFlow.collectAsStateWithLifecycle(initialValue = LiveDisplayMode.FULL)
-        val notifEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        val notificationLifecycle = LocalLifecycleOwner.current.lifecycle
+        var notifEnabled by remember(context) {
+            mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
+        }
+        DisposableEffect(notificationLifecycle, context) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    notifEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                }
+            }
+            notificationLifecycle.addObserver(observer)
+            onDispose { notificationLifecycle.removeObserver(observer) }
+        }
         SectionCard {
             Column {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -614,7 +630,13 @@ fun SettingsScreen(
                                     data = Uri.parse("package:${context.packageName}")
                                 }
                             }
-                            context.startActivity(intent)
+                            try {
+                                context.startActivity(intent)
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                Toast.makeText(context, "설정을 열 수 없습니다. 기기 설정에서 집관 앱의 알림을 켜 주세요.", Toast.LENGTH_LONG).show()
+                            } catch (_: SecurityException) {
+                                Toast.makeText(context, "설정을 열 수 없습니다. 기기 설정에서 집관 앱의 알림을 켜 주세요.", Toast.LENGTH_LONG).show()
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),

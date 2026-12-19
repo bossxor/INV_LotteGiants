@@ -111,13 +111,16 @@ class MainActivity : ComponentActivity() {
     private val openDetailTabExtra = mutableStateOf<String?>(null)
     private val openTabNonce = mutableIntStateOf(0)
 
+    private val notificationGuide = NotificationPermissionGuide()
+
     private val notifPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        notificationGuide.permissionFinished()
         if (!granted) {
             Toast.makeText(
                 this,
-                "알림을 허용해야 득점·실시간 스코어가 표시됩니다. 설정에서 켤 수 있습니다.",
+                "알림 없이도 앱에서 점수를 볼 수 있습니다. 경기 알림은 설정에서 켤 수 있습니다.",
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -126,7 +129,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        requestNotifIfNeeded()
         applyOpenIntent(intent)
 
         setContent {
@@ -334,6 +336,10 @@ class MainActivity : ComponentActivity() {
                     error = error,
                     refreshError = refreshError,
                     onDismissRefreshError = vm::clearRefreshError,
+                    offerNotificationPermission = Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED,
+                    onNotificationGuideChoice = ::handleNotificationGuideChoice,
                     loading = snapshot == null && error == null && refreshError == null,
                     dayGames = dayGames,
                     dayGamesLoading = dayGamesLoading,
@@ -456,13 +462,16 @@ class MainActivity : ComponentActivity() {
         if (meaningful) openTabNonce.intValue++
     }
 
-    private fun requestNotifIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+    private fun handleNotificationGuideChoice(choice: NotificationGuideChoice) {
+        val runtimePermissionRequired = Build.VERSION.SDK_INT >= 33
+        val alreadyGranted = runtimePermissionRequired &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (!notificationGuide.request(choice, runtimePermissionRequired, alreadyGranted)) return
+        try {
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } catch (_: IllegalStateException) {
+            notificationGuide.permissionFinished()
+            Toast.makeText(this, "알림 요청을 열 수 없습니다. 필요할 때 설정에서 켜 주세요.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -496,6 +505,8 @@ private fun AppScaffold(
     error: String?,
     refreshError: String?,
     onDismissRefreshError: () -> Unit,
+    offerNotificationPermission: Boolean,
+    onNotificationGuideChoice: (NotificationGuideChoice) -> Unit,
     loading: Boolean,
     dayGames: List<com.bossxor.lottegiants.domain.MiniGame>,
     dayGamesLoading: Boolean,
@@ -571,10 +582,11 @@ private fun AppScaffold(
     var overlay by remember { mutableStateOf(if (openEntry) Overlay.EntryBoard else Overlay.None) }
     var showPlayerSheet by remember { mutableStateOf(false) }
     var lastBackAt by remember { mutableLongStateOf(0L) }
-    var showOnboarding by remember { mutableStateOf(false) }
+    var showOnboarding by rememberSaveable { mutableStateOf(false) }
+    var closedOnboardingThisVisit by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        if (!store.isOnboardingDone()) {
+        if (!closedOnboardingThisVisit && !store.isOnboardingDone()) {
             showOnboarding = true
         }
     }
@@ -627,27 +639,41 @@ private fun AppScaffold(
     }
 
     if (showOnboarding) {
+        val closeGuide: (NotificationGuideChoice) -> Unit = { choice ->
+            if (!closedOnboardingThisVisit) {
+                closedOnboardingThisVisit = true
+                showOnboarding = false
+                scope.launch {
+                    try {
+                        store.setOnboardingDone(true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "안내를 닫았습니다. 설정을 저장하지 못해 다음에 다시 표시될 수 있습니다.", Toast.LENGTH_LONG).show()
+                    }
+                }
+                onNotificationGuideChoice(choice)
+            }
+        }
         AlertDialog(
-            onDismissRequest = { },
+            onDismissRequest = { closeGuide(NotificationGuideChoice.DISMISS) },
             title = { Text("집관 안내", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "점수만 보려면 바로 시작하세요. 응원팀은 설정에서 바꿀 수 있습니다.\n\n" +
-                        "경기 알림을 받고 싶다면 알림을 허용하세요. 알림이 자주 늦을 때만 " +
-                        "배터리 최적화 또는 삼성 잠자기 앱 설정을 확인하세요.\n\n" +
-                        "홈 화면 위젯은 원할 때 추가할 수 있습니다.",
+                    "알림 없이도 점수와 경기 정보를 볼 수 있습니다. 경기 알림은 선택 사항입니다.\n\n" +
+                        "응원팀과 알림은 나중에 설정에서 바꿀 수 있고, 홈 화면 위젯도 필요할 때 추가할 수 있습니다.",
                 )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            store.setOnboardingDone(true)
-                            showOnboarding = false
-                        }
-                    },
-                ) { Text("확인") }
+                TextButton(onClick = {
+                    closeGuide(if (offerNotificationPermission) NotificationGuideChoice.ALLOW else NotificationGuideChoice.CONTINUE)
+                }) {
+                    Text(if (offerNotificationPermission) "알림 허용" else "점수 보기")
+                }
             },
+            dismissButton = if (offerNotificationPermission) {
+                { TextButton(onClick = { closeGuide(NotificationGuideChoice.CONTINUE) }) { Text("점수 먼저 보기") } }
+            } else null,
         )
     }
 
