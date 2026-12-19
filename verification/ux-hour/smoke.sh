@@ -45,6 +45,7 @@ permissions = subprocess.check_output([str(aapt_candidates[-1]), "dump", "permis
 require("package: " + package in permissions or "package: name='" + package + "'" in permissions,
         "Unexpected APK package")
 require("android.permission.INTERNET" not in permissions, "Refusing APK with INTERNET permission")
+require("android.permission.POST_NOTIFICATIONS" in permissions, "Fixture did not declare notification permission")
 require(not shell("pm", "path", package, check=False), "Require a fresh isolated emulator; package is already installed")
 
 # Do not start or install the app until the fixture is offline.
@@ -111,9 +112,14 @@ def tap(node):
     shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
 def permission_granted():
     raw = shell("dumpsys", "package", package)
-    match = re.search(r"android\.permission\.POST_NOTIFICATIONS:\s*granted=(true|false)", raw)
-    require(match is not None, "Missing notification runtime permission status")
-    return match.group(1) == "true"
+    require("android.permission.POST_NOTIFICATIONS" in raw, "Installed fixture does not declare notifications")
+    # A fresh, never-requested permission may have no explicit false row in the runtime section.
+    rows = re.findall(r"android\.permission\.POST_NOTIFICATIONS:\s*granted\s*=\s*(true|false)", raw, re.I)
+    appops = shell("appops", "get", "--user", "0", package, "POST_NOTIFICATION", check=False)
+    explicit_allow = bool(re.search(r"\bPOST_NOTIFICATION:\s*allow(?:[;\s]|$)", appops, re.I))
+    print(f"Notification runtime rows={len(rows)}; explicit app-op allow={explicit_allow}", flush=True)
+    return any(value.lower() == "true" for value in rows) or explicit_allow
+
 def owns_tree(root):
     return any(n.get("package") == package for n in root.iter("node"))
 def no_system_permission(root):
