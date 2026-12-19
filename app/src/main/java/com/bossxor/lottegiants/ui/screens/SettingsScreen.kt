@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -156,12 +158,17 @@ fun SettingsScreen(
                 onDismissRequest = { pickTeam = false },
                 title = { Text("내 팀", fontWeight = FontWeight.Bold) },
                 text = {
-                    Column {
+                    Column(
+                        Modifier
+                            .verticalScroll(rememberScrollState())
+                            .selectableGroup(),
+                    ) {
                         KBO_TEAMS.forEach { team ->
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clickable {
+                                    .heightIn(min = 48.dp)
+                                    .selectable(selected = team.code == myTeam, role = Role.RadioButton) {
                                         pickTeam = false
                                         if (team.code != myTeam) confirmTeam = team.code
                                     }
@@ -172,6 +179,7 @@ fun SettingsScreen(
                                 Spacer(Modifier.width(10.dp))
                                 Text(
                                     teamFullName(team.code),
+                                    modifier = Modifier.weight(1f),
                                     fontWeight = if (team.code == myTeam) FontWeight.Bold else FontWeight.Normal,
                                 )
                             }

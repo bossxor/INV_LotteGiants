@@ -94,6 +94,7 @@ import com.bossxor.lottegiants.ui.LotteRed
 import com.bossxor.lottegiants.ui.MainViewModel
 import com.bossxor.lottegiants.ui.resolveHomeOpenRequest
 import com.bossxor.lottegiants.ui.UpdateLifecycleGate
+import com.bossxor.lottegiants.ui.TeamHistorySelection
 import com.bossxor.lottegiants.ui.screens.EntryBoardScreen
 import com.bossxor.lottegiants.ui.screens.LeadersScreen
 import com.bossxor.lottegiants.ui.screens.LiveScreen
@@ -608,7 +609,7 @@ private fun AppScaffold(
     onSelectPlayersTeam: (String) -> Unit,
     onRefreshJersey: () -> Unit,
     overlayTeamCode: String,
-    overlayTeamCard: LotteTeamCard?,
+    overlayTeamCard: TeamHistorySelection<LotteTeamCard>?,
     onOpenTeamHistory: (String) -> Unit,
     onOpenEntryForTeam: (String) -> Unit,
     onOpenLeadersForTeam: (String) -> Unit,
@@ -644,6 +645,10 @@ private fun AppScaffold(
         val request = resolveHomeOpenRequest(openEntryNonce, handledOpenNonce, initialTab, openEntry, openGameId)
             ?: return@LaunchedEffect
         handledOpenNonce = request.generation
+        if (showPlayerSheet) {
+            showPlayerSheet = false
+            onClearPlayer()
+        }
         if (request.openEntry) {
             overlay = Overlay.EntryBoard
             onOpenEntrySmart()
@@ -651,6 +656,7 @@ private fun AppScaffold(
         }
         overlay = Overlay.None
         returnTab = -1
+        if (request.gameId == null) onBackToLotte()
         tab = request.tab
         request.gameId?.let(onOpenGame)
     }
@@ -733,11 +739,8 @@ private fun AppScaffold(
                 CompactBottomBar(
                     selectedTab = tab,
                     onSelectTab = { index ->
-                        if (index != tab) returnTab = -1
-                        if (index == 0) {
-                            returnTab = -1
-                            onBackToLotte()
-                        }
+                        if (index != tab || index == 0) returnTab = -1
+                        if (index == 0 || (tab == 0 && index != tab)) onBackToLotte()
                         tab = index
                     },
                 )
@@ -749,7 +752,7 @@ private fun AppScaffold(
                 Overlay.TeamHistory -> TeamHistoryScreen(
                     onBack = { overlay = Overlay.None },
                     teamCode = overlayTeamCode,
-                    teamCard = overlayTeamCard,
+                    teamCard = overlayTeamCard?.cardFor(overlayTeamCode),
                 )
                 Overlay.EntryBoard -> EntryBoardScreen(
                     selectedDate = entryDate,

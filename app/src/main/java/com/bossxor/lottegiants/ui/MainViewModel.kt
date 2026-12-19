@@ -29,6 +29,7 @@ import com.bossxor.lottegiants.domain.inningLabel
 import com.bossxor.lottegiants.domain.involvesTeam
 import com.bossxor.lottegiants.domain.kboToday
 import com.bossxor.lottegiants.domain.teamHomeStadiumName
+import com.bossxor.lottegiants.domain.normalizeTeamCode
 import com.bossxor.lottegiants.domain.teamKeuboSlug
 import com.bossxor.lottegiants.domain.teamLogoUrl
 import com.bossxor.lottegiants.widget.WidgetUpdater
@@ -180,8 +181,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _overlayTeamCode = MutableStateFlow(LOTTE_TEAM_CODE)
     val overlayTeamCode: StateFlow<String> = _overlayTeamCode.asStateFlow()
 
-    private val _overlayTeamCard = MutableStateFlow<LotteTeamCard?>(null)
-    val overlayTeamCard: StateFlow<LotteTeamCard?> = _overlayTeamCard.asStateFlow()
+    private val teamHistory = TeamHistoryController<LotteTeamCard>(viewModelScope) { teamCode ->
+        repo.fetchTeamCard(teamKeuboSlug(teamCode))
+    }
+    internal val overlayTeamCard = teamHistory.selection
 
     private var viewingGameId: String? = null
     private enum class RelaySlot { OVERLAY, LIVE, NEXT }
@@ -632,19 +635,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun openTeamHistory(code: String) {
-        val c = code.ifBlank { LOTTE_TEAM_CODE }
-        _overlayTeamCode.value = c
-        if (c == LOTTE_TEAM_CODE && _teamCard.value != null) {
-            _overlayTeamCard.value = _teamCard.value
-            return
-        }
-        viewModelScope.launch {
-            runCatching { repo.fetchTeamCard(teamKeuboSlug(c)) }
-                .onSuccess { card ->
-                    _overlayTeamCard.value = card
-                    if (c == LOTTE_TEAM_CODE) _teamCard.value = card
-                }
-        }
+        val teamCode = normalizeTeamCode(code)
+        teamHistory.open(teamCode)
+        _overlayTeamCode.value = teamCode
     }
 
     fun openLeadersForTeam(code: String) {
