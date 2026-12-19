@@ -282,15 +282,25 @@ try:
         return c>a and d>b and d>0 and b<bottom
     shell("cmd","window","user-rotation","lock","1")
     compact=wait_xml("09-landscape",lambda x:x.get("rotation")=="1" and displayed_month(x)==old and selected_node(x,"결과") is not None,40)
-    # Bounds come from actual accessibility nodes in this orientation; avoid the bottom tabs.
-    _,_,_,top=rect(find(compact,"이전 달")[0]); nav=selected_node(compact,"결과")
-    _,bottom,_,_=rect(nav)
-    require(bottom-top>=80,"fixture has no gesture lane")
-    left,_,right,_=rect(find(compact,"다음 달")[0])
-    x=left//2
-    start_y=bottom-12; end_y=top+10
+    # Use the actual calendar scroll viewport, not the gap above the bottom bar.
+    parent = {child: node for node in compact.iter() for child in node}
+    title = find(compact, old)[0]
+    host = parent.get(title)
+    while host is not None and host.get("scrollable") != "true":
+        host = parent.get(host)
+    if host is not None:
+        left, top, right, bottom = rect(host)
+        require(bottom-top>=45, "candidate fixture has no calendar scroll viewport")
+    else:
+        left, top, right, _ = rect(title)
+        _, nav_top, _, _ = rect(selected_node(compact, "결과"))
+        bottom = min(nav_top-45, top+85)
+        require(bottom-top>=45, "control fixture has no calendar gesture lane")
+    print(f"Calendar gesture viewport: {(left,top,right,bottom)} scrollable={host is not None}", flush=True)
+    x=(left+right)//2
+    start_y=bottom-6; end_y=top+6
     seen_header=False
-    for k in range(12):
+    for k in range(18):
         shot=xml_snapshot("10-agenda")
         seen_header=seen_header or bool([n for n in agenda(shot) if visible(n)])
 
@@ -302,7 +312,7 @@ try:
     require(seen_header, "Retry visible but selected-date agenda never reached")
     tap(found[0])
     print("CALENDAR_COMPACT_AGENDA_RETRY_VISIBLE_AND_TAPPED")
-    for k in range(10):
+    for k in range(18):
         shot=xml_snapshot("11-back-to-top")
         if displayed_month(shot)==old and find(shot,"이전 달"):break
         swiped(x,end_y,x,start_y)
