@@ -190,7 +190,7 @@ class MainActivity : ComponentActivity() {
                         is InstallResult.NeedsPermission ->
                             "「출처를 알 수 없는 앱 설치」를 허용한 뒤 앱으로 돌아오면 이어서 설치합니다."
                         is InstallResult.DownloadFailed -> result.message
-                        null -> null
+                        is InstallResult.DuplicateSuppressed, null -> null
                     }
                     if (message != null && updateGate.started) {
                         Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
@@ -243,14 +243,17 @@ class MainActivity : ComponentActivity() {
                             if (store.pendingUpdateApkPath().isNotBlank() &&
                                 store.pendingUpdateVersionCode() > BuildConfig.VERSION_CODE
                             ) {
-                                UpdateChecker.resumePendingInstall(this@MainActivity, store)
+                                UpdateChecker.resumePendingInstall(this@MainActivity, store, allowRepeatAfterHandoff = true)
                             } else {
                                 when (val check = UpdateChecker.check(BuildConfig.VERSION_CODE)) {
                                     is UpdateCheckResult.UpToDate -> null
                                     is UpdateCheckResult.Failed ->
                                         InstallResult.DownloadFailed("업데이트 확인 실패: ${check.message}")
                                     is UpdateCheckResult.Available ->
-                                        UpdateChecker.downloadAndInstall(this@MainActivity, check.info, store, progress)
+                                        UpdateChecker.downloadAndInstall(
+                                            this@MainActivity, check.info, store,
+                                            allowRepeatAfterHandoff = true, onProgress = progress,
+                                        )
                                 }
                             }
                         }

@@ -10,6 +10,7 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import com.bossxor.lottegiants.BuildConfig
 import com.bossxor.lottegiants.update.ApkInstaller
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -39,6 +40,7 @@ sealed class UpdateCheckResult {
 
 sealed class InstallResult {
     data object Launched : InstallResult()
+    data object DuplicateSuppressed : InstallResult()
     data object NeedsPermission : InstallResult()
     data class DownloadFailed(val message: String) : InstallResult()
 }
@@ -86,6 +88,7 @@ object UpdateChecker {
         .followSslRedirects(true)
         .build()
     private val autoMutex = Mutex()
+    private val installLaunchGate = InstallLaunchGate()
     private val pendingArchiveMutex = Mutex()
     @Volatile private var lastAutoAt = 0L
     private const val AUTO_RECHECK_MS = 45_000L
@@ -393,7 +396,7 @@ object UpdateChecker {
             }
             when (val check = check(BuildConfig.VERSION_CODE)) {
                 is UpdateCheckResult.Available ->
-                    downloadAndInstall(context, check.info, store, onProgress)
+                    downloadAndInstall(context, check.info, store, onProgress = onProgress)
                 else -> null
             }
         }
@@ -480,6 +483,7 @@ object UpdateChecker {
         context: Context,
         info: UpdateInfo,
         store: SnapshotStore? = null,
+        allowRepeatAfterHandoff: Boolean = false,
         onProgress: ((downloaded: Long, total: Long) -> Unit)? = null,
     ): InstallResult = withContext(Dispatchers.IO) {
         val files = UpdateApkFiles(context.cacheDir)
@@ -504,8 +508,9 @@ object UpdateChecker {
                 return@withContext InstallResult.NeedsPermission
             }
             retained = true
-            launchInstall(context, out)
-            InstallResult.Launched
+            launchInstallOnce(context, out, info.versionCode, allowRepeatAfterHandoff)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "downloadAndInstall failed", e)
             InstallResult.DownloadFailed(e.message ?: "설치 준비 실패")
@@ -518,6 +523,7 @@ object UpdateChecker {
     suspend fun resumePendingInstall(
         context: Context,
         store: SnapshotStore,
+        allowRepeatAfterHandoff: Boolean = false,
     ): InstallResult = withContext(Dispatchers.IO) {
         val pending = readPendingArchive(store)
         if (pending.path.isBlank()) {
@@ -539,8 +545,7 @@ object UpdateChecker {
             }
             return@withContext InstallResult.NeedsPermission
         }
-        launchInstall(context, file)
-        InstallResult.Launched
+        launchInstallOnce(context, file, pending.code, allowRepeatAfterHandoff)
     }
 
     private fun downloadApk(
@@ -590,15 +595,38 @@ object UpdateChecker {
         }
     }
 
-    private suspend fun launchInstall(context: Context, apk: File) {
+    private suspend fun launchInstallOnce(
+        context: Context,
+        apk: File,
+        checkedExpectedVersion: Int,
+        allowRepeatAfterHandoff: Boolean,
+    ): InstallResult {
+        val key = InstallLaunchKey.checked(context.packageName, checkedExpectedVersion, apk.canonicalPath)
+        val ticket = installLaunchGate.claim(key, allowRepeatAfterHandoff)
+            ?: return InstallResult.DuplicateSuppressed
+        return try {
+            launchInstall(context, apk) { installLaunchGate.markHandedOff(ticket) }
+            InstallResult.Launched
+        } finally {
+            installLaunchGate.releaseIfNotHandedOff(ticket)
+        }
+    }
+
+    private suspend fun launchInstall(context: Context, apk: File, handedOff: () -> Unit) {
         try {
             withContext(Dispatchers.IO) {
                 ApkInstaller.install(context, apk)
+                // Mark inside the dispatcher block: host cancellation can discard its return value
+                // even though Android already accepted the package-install session.
+                handedOff()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "PackageInstaller failed, falling back to view intent", e)
             withContext(Dispatchers.Main) {
                 launchLegacyInstall(context, apk)
+                handedOff()
             }
         }
     }
