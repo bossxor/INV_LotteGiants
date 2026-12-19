@@ -17,7 +17,6 @@ import com.bossxor.lottegiants.domain.WinProb
 import com.bossxor.lottegiants.domain.WinProbPoint
 import com.bossxor.lottegiants.domain.cancelDisplayLabel
 import com.bossxor.lottegiants.domain.estimateLotteWinProb
-import com.bossxor.lottegiants.domain.withSuspendFilled
 import com.bossxor.lottegiants.domain.teamHomeStadiumName
 import com.bossxor.lottegiants.domain.teamKeuboSlug
 import com.bossxor.lottegiants.domain.remainingGames
@@ -463,10 +462,9 @@ class GiantsRepository private constructor(context: Context) {
             weather = runCatching { fetchStadiumWeather(weatherStadium, focus) }.getOrNull() ?: weather
         }
         lotteInfo = lotteInfo?.let { g ->
-            val extra = g.recentTexts.joinToString(" ") { it.text }
             g.copy(preview = g.preview?.copy(weather = weather) ?: g.preview)
                 .normalizedIfCanceled()
-                .withSuspendFilled(extra)
+                .fillSuspendFromRelay()
         }
 
         val standingsNow = runCatching { fetchStandings() }.getOrDefault(emptyList())
@@ -768,9 +766,14 @@ class GiantsRepository private constructor(context: Context) {
     }
 
     suspend fun fetchGamesForDate(date: LocalDate, fresh: Boolean = false): List<MiniGame> {
-        (if (fresh) fetchKboGamesFresh(date) else fetchKboGames(date)).takeIf { it.isNotEmpty() }?.let { kbo ->
-            return kboToMiniGames(date, kbo)
+        val official = try {
+            if (fresh) fetchKboGamesFresh(date) else fetchKboGames(date)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
         }
+        if (official.isNotEmpty()) return kboToMiniGames(date, official)
         val day = date.format(DateTimeFormatter.ISO_LOCAL_DATE)
         val naver = api.getGames(fromDate = day, toDate = day)
             .requireScheduleGames()

@@ -21,7 +21,8 @@ internal class PlayerSource(
     ): PlayerDetail = playerFlight.run(Triple(playerCode, fallback, gameIdHint)) {
         val today = LocalDate.now()
         val fmt = DateTimeFormatter.ISO_LOCAL_DATE
-        val resolvedCode = playerCode.ifBlank {
+        val selectedCode = playerCode.ifBlank { fallback?.playerCode.orEmpty() }
+        val resolvedCode = selectedCode.ifBlank {
             val name = fallback?.name.orEmpty()
             if (name.isBlank()) ""
             else runCatching {
@@ -55,15 +56,8 @@ internal class PlayerSource(
                 preview?.awayTopPlayer,
             )
             val match = blocks.firstOrNull {
-                resolvedCode.isNotBlank() && (
-                    it.playerCode == resolvedCode ||
-                        it.playerInfo?.pCode == resolvedCode ||
-                        it.currentSeasonStats?.playerCode == resolvedCode
-                    )
-            } ?: blocks.firstOrNull {
-                resolvedCode.isBlank() &&
-                    fallback?.name?.isNotBlank() == true &&
-                    it.playerInfo?.name == fallback.name
+                resolvedCode.isNotBlank() && listOfNotNull(it.playerCode, it.playerInfo?.pCode, it.currentSeasonStats?.playerCode)
+                    .filter { code -> code.isNotBlank() }.distinct().singleOrNull() == resolvedCode
             }
             if (match != null) {
                 detail = mergePreviewPlayer(detail, match)
@@ -73,6 +67,8 @@ internal class PlayerSource(
             val entryPlayer = listOfNotNull(relay?.homeEntry, relay?.awayEntry)
                 .flatMap { it.batter + it.pitcher }
                 .firstOrNull { resolvedCode.isNotBlank() && it.pcode == resolvedCode }
+            // A recent-game lookup for biographical context is not a jersey source.
+            detail = detail.copy(backNumber = detailJersey(fallback?.backNumber.orEmpty(), gameIdHint, selectedCode, relay, preview))
             if (entryPlayer != null) {
                 detail = detail.copy(
                     name = detail.name.ifBlank { entryPlayer.name },
@@ -173,7 +169,7 @@ internal class PlayerSource(
 
     private fun pickLeaderByName(name: String, leaders: List<LeaderPlayer>): LeaderPlayer? {
         val hits = leaders.filter { it.name == name }
-        return hits.firstOrNull { it.isLotte }
+        return hits.takeIf { it.isNotEmpty() && it.map { p -> p.playerCode }.distinct().singleOrNull()?.isNotBlank() == true }?.first()
     }
 
     private fun basePlayerFromLineup(slot: LineupSlot?, code: String): PlayerDetail {
@@ -182,7 +178,7 @@ internal class PlayerSource(
         return PlayerDetail(
             playerCode = c,
             name = slot?.name.orEmpty(),
-            backNumber = slot?.backNumber.orEmpty(),
+            backNumber = printedJersey(slot?.backNumber),
             hitType = slot?.hitType.orEmpty(),
             position = slot?.position.orEmpty(),
             seasonAvg = slot?.seasonAvg?.let { String.format("%.3f", it) }.orEmpty(),
@@ -199,9 +195,8 @@ internal class PlayerSource(
             isPitcherPosition(base.position) ||
             stats?.era != null || stats?.inn != null
         return base.copy(
-            playerCode = info?.pCode ?: block.playerCode ?: base.playerCode,
+            playerCode = base.playerCode,
             name = info?.name?.takeIf { it.isNotBlank() } ?: base.name,
-            backNumber = info?.backnum?.takeIf { it.isNotBlank() } ?: base.backNumber,
             hitType = info?.hitType?.takeIf { it.isNotBlank() } ?: base.hitType,
             birth = info?.birth.orEmpty(),
             heightCm = info?.height.orEmpty(),
