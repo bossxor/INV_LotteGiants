@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -21,11 +22,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
@@ -54,8 +60,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -79,9 +87,14 @@ import com.bossxor.lottegiants.domain.ThemeMode
 import com.bossxor.lottegiants.domain.inningLabel
 import com.bossxor.lottegiants.live.LiveScoreService
 import com.bossxor.lottegiants.live.NotificationHelper
+import com.bossxor.lottegiants.ui.DayScheduleStatus
+import com.bossxor.lottegiants.ui.GameLoadPhase
 import com.bossxor.lottegiants.ui.LotteGiantsTheme
 import com.bossxor.lottegiants.ui.LotteRed
 import com.bossxor.lottegiants.ui.MainViewModel
+import com.bossxor.lottegiants.ui.resolveHomeOpenRequest
+import com.bossxor.lottegiants.ui.UpdateLifecycleGate
+import com.bossxor.lottegiants.ui.TeamHistorySelection
 import com.bossxor.lottegiants.ui.screens.EntryBoardScreen
 import com.bossxor.lottegiants.ui.screens.LeadersScreen
 import com.bossxor.lottegiants.ui.screens.LiveScreen
@@ -91,6 +104,7 @@ import com.bossxor.lottegiants.ui.screens.ResultsScreen
 import com.bossxor.lottegiants.ui.screens.SettingsScreen
 import com.bossxor.lottegiants.ui.screens.StandingsScreen
 import com.bossxor.lottegiants.ui.screens.TeamHistoryScreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -104,14 +118,18 @@ class MainActivity : ComponentActivity() {
     private val openGameIdExtra = mutableStateOf<String?>(null)
     private val openDetailTabExtra = mutableStateOf<String?>(null)
     private val openTabNonce = mutableIntStateOf(0)
+    private var consumedDetailFocusNonce = -1
+
+    private val notificationGuide = NotificationPermissionGuide()
 
     private val notifPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
+        notificationGuide.permissionFinished()
         if (!granted) {
             Toast.makeText(
                 this,
-                "알림을 허용해야 득점·실시간 스코어가 표시됩니다. 설정에서 켤 수 있습니다.",
+                "알림 없이도 앱에서 점수를 볼 수 있습니다. 경기 알림은 설정에서 켤 수 있습니다.",
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -120,8 +138,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        requestNotifIfNeeded()
-        applyOpenIntent(intent)
+        openTabNonce.intValue = savedInstanceState?.getInt(STATE_OPEN_TAB_NONCE) ?: 0
+        consumedDetailFocusNonce = savedInstanceState?.getInt(STATE_DETAIL_FOCUS_NONCE, -1) ?: -1
+        applyOpenIntent(intent, advanceGeneration = savedInstanceState == null)
 
         setContent {
             val themeMode by vm.themeMode.collectAsStateWithLifecycle()
@@ -133,11 +152,14 @@ class MainActivity : ComponentActivity() {
                 val refreshError by vm.refreshError.collectAsStateWithLifecycle()
                 val dayGames by vm.dayGames.collectAsStateWithLifecycle()
                 val dayGamesLoading by vm.dayGamesLoading.collectAsStateWithLifecycle()
+                val daySchedule by vm.daySchedule.collectAsStateWithLifecycle()
                 val selectedDate by vm.selectedDate.collectAsStateWithLifecycle()
+                val resultsToday by vm.resultsToday.collectAsStateWithLifecycle()
                 val secondsUntilRefresh by vm.secondsUntilRefresh.collectAsStateWithLifecycle()
                 val isRefreshing by vm.isRefreshing.collectAsStateWithLifecycle()
-                val monthGames by vm.monthGames.collectAsStateWithLifecycle()
+                val monthState by vm.monthSchedule.collectAsStateWithLifecycle()
                 val calendarMonth by vm.calendarMonth.collectAsStateWithLifecycle()
+                val monthForScreen = monthState.takeIf { it.month == calendarMonth }
                 val weather by vm.weather.collectAsStateWithLifecycle()
                 val entryDate by vm.entryDate.collectAsStateWithLifecycle()
                 val dayEntry by vm.dayEntry.collectAsStateWithLifecycle()
@@ -155,43 +177,107 @@ class MainActivity : ComponentActivity() {
                 val favoriteStats by vm.favoriteStats.collectAsStateWithLifecycle()
                 val viewingGame by vm.viewingGame.collectAsStateWithLifecycle()
                 val viewingLoading by vm.viewingLoading.collectAsStateWithLifecycle()
+                val viewingFailedGameId by vm.viewingFailedGameId.collectAsStateWithLifecycle()
                 val resultsTeamCode by vm.resultsTeamCode.collectAsStateWithLifecycle()
                 val seasonGames by vm.seasonGames.collectAsStateWithLifecycle()
                 val seasonLoading by vm.seasonLoading.collectAsStateWithLifecycle()
+                val seasonFailed by vm.seasonFailed.collectAsStateWithLifecycle()
+                val standingsPhase by vm.standingsPhase.collectAsStateWithLifecycle()
                 val jerseyPlayers by vm.jerseyPlayers.collectAsStateWithLifecycle()
                 val jerseyLoading by vm.jerseyLoading.collectAsStateWithLifecycle()
                 val playersTeamCode by vm.playersTeamCode.collectAsStateWithLifecycle()
                 val overlayTeamCode by vm.overlayTeamCode.collectAsStateWithLifecycle()
                 val overlayTeamCard by vm.overlayTeamCard.collectAsStateWithLifecycle()
                 val scope = rememberCoroutineScope()
+                var updateBusy by remember { mutableStateOf(false) }
                 var updateStatus by remember { mutableStateOf<String?>(null) }
-                var lastAutoUpdateAt by remember { mutableLongStateOf(0L) }
-                var pendingNeedsResume by remember { mutableStateOf(false) }
+                val updateGate = remember { UpdateLifecycleGate() }
 
-                fun handleInstallResult(result: InstallResult) {
-                    when (result) {
-                        is InstallResult.Launched -> {
-                            pendingNeedsResume = false
-                            updateStatus = "설치 화면에서 「설치」를 눌러주세요."
+                fun finishUpdate(attempt: UpdateLifecycleGate.Attempt, result: InstallResult?) {
+                    val outcome = when (result) {
+                        is InstallResult.Launched -> UpdateLifecycleGate.Outcome.INSTALLER_LAUNCHED
+                        is InstallResult.NeedsPermission -> UpdateLifecycleGate.Outcome.PERMISSION_NEEDED
+                        else -> UpdateLifecycleGate.Outcome.NONE
+                    }
+                    if (!updateGate.finish(attempt, outcome)) return
+                    updateBusy = false
+                    updateStatus = null
+                    val message = when (result) {
+                        is InstallResult.Launched -> "설치 화면에서 「설치」를 눌러주세요."
+                        is InstallResult.NeedsPermission ->
+                            "「출처를 알 수 없는 앱 설치」를 허용한 뒤 앱으로 돌아오면 이어서 설치합니다."
+                        is InstallResult.DownloadFailed -> result.message
+                        is InstallResult.DuplicateSuppressed, null -> null
+                    }
+                    if (message != null && updateGate.started) {
+                        Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+                    }
+                }
+
+                fun runUpdate(attempt: UpdateLifecycleGate.Attempt, work: suspend () -> InstallResult?) {
+                    updateBusy = true
+                    scope.launch {
+                        try {
+                            finishUpdate(attempt, work())
+                        } catch (failure: CancellationException) {
+                            throw failure
+                        } catch (failure: Exception) {
+                            finishUpdate(attempt, InstallResult.DownloadFailed(failure.message ?: "설치 준비 실패"))
+                        } finally {
+                            if (updateGate.finish(attempt, UpdateLifecycleGate.Outcome.NONE)) {
+                                updateBusy = false
+                                updateStatus = null
+                            }
                         }
-                        is InstallResult.NeedsPermission -> {
-                            pendingNeedsResume = true
-                            updateStatus = null
-                            Toast.makeText(
-                                this@MainActivity,
-                                "「출처를 알 수 없는 앱 설치」를 허용한 뒤 앱으로 돌아오면 이어서 설치합니다.",
-                                Toast.LENGTH_LONG,
-                            ).show()
+                    }
+                }
+
+                fun progressReporter(attempt: UpdateLifecycleGate.Attempt): (Long, Long) -> Unit {
+                    var last = -1
+                    return { downloaded, total ->
+                        if (total > 0L) {
+                            val percent = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                            if (last != percent) {
+                                last = percent
+                                scope.launch {
+                                    if (updateGate.mayShowProgress(attempt)) {
+                                        updateStatus = "업데이트 다운로드 중… ${percent}%"
+                                    }
+                                }
+                            }
                         }
-                        is InstallResult.DownloadFailed -> {
-                            pendingNeedsResume = false
-                            updateStatus = null
-                            Toast.makeText(
-                                this@MainActivity,
-                                result.message,
-                                Toast.LENGTH_LONG,
-                            ).show()
+                    }
+                }
+
+                fun beginManualUpdate() {
+                    val attempt = updateGate.beginManual() ?: return
+                    updateStatus = "업데이트 확인 중…"
+                    runUpdate(attempt) {
+                        val store = GiantsRepository.get(this@MainActivity).store
+                        val progress = progressReporter(attempt)
+                        val result = withContext(Dispatchers.IO) {
+                            UpdateChecker.syncPendingUpdateState(this@MainActivity, store)
+                            if (store.pendingUpdateApkPath().isNotBlank() &&
+                                store.pendingUpdateVersionCode() > BuildConfig.VERSION_CODE
+                            ) {
+                                UpdateChecker.resumePendingInstall(this@MainActivity, store, allowRepeatAfterHandoff = true)
+                            } else {
+                                when (val check = UpdateChecker.check(BuildConfig.VERSION_CODE)) {
+                                    is UpdateCheckResult.UpToDate -> null
+                                    is UpdateCheckResult.Failed ->
+                                        InstallResult.DownloadFailed("업데이트 확인 실패: ${check.message}")
+                                    is UpdateCheckResult.Available ->
+                                        UpdateChecker.downloadAndInstall(
+                                            this@MainActivity, check.info, store,
+                                            allowRepeatAfterHandoff = true, onProgress = progress,
+                                        )
+                                }
+                            }
                         }
+                        if (result == null && updateGate.mayShowProgress(attempt)) {
+                            Toast.makeText(this@MainActivity, "최신 버전입니다.", Toast.LENGTH_SHORT).show()
+                        }
+                        result
                     }
                 }
 
@@ -203,67 +289,44 @@ class MainActivity : ComponentActivity() {
                                 if (snapshot?.lotteGame?.status == GameStatus.LIVE) {
                                     LiveScoreService.start(this@MainActivity)
                                 }
-                                val now = System.currentTimeMillis()
-                                if (now - lastAutoUpdateAt >= 45_000L) {
-                                    lastAutoUpdateAt = now
-                                    scope.launch {
-                                        val store = GiantsRepository.get(this@MainActivity).store
-                                        val result = withContext(Dispatchers.IO) {
-                                            UpdateChecker.runAutoUpdate(
-                                                this@MainActivity,
-                                                store,
-                                            ) { downloaded, total ->
-                                                if (total > 0L) {
-                                                    val pct = ((downloaded * 100) / total).toInt()
-                                                    updateStatus = "업데이트 다운로드 중… $pct%"
-                                                }
-                                            }
-                                        }
-                                        if (result == null) {
-                                            if (updateStatus?.startsWith("업데이트 다운로드") != true) {
-                                                updateStatus = null
-                                            }
-                                            return@launch
-                                        }
-                                        handleInstallResult(result)
+                                val attempt = updateGate.onStart(SystemClock.elapsedRealtime())
+                                    ?: return@LifecycleEventObserver
+                                runUpdate(attempt) {
+                                    val store = GiantsRepository.get(this@MainActivity).store
+                                    val progress = progressReporter(attempt)
+                                    withContext(Dispatchers.IO) {
+                                        UpdateChecker.syncPendingUpdateState(this@MainActivity, store)
+                                        val needsPermission = store.pendingUpdateApkPath().isNotBlank() &&
+                                            store.pendingUpdateVersionCode() > BuildConfig.VERSION_CODE &&
+                                            !UpdateChecker.canInstallPackages(this@MainActivity)
+                                        // A denied permission is only requested again after an explicit update tap.
+                                        if (needsPermission) null
+                                        else UpdateChecker.runAutoUpdate(this@MainActivity, store, onProgress = progress)
                                     }
                                 }
                             }
                             Lifecycle.Event.ON_RESUME -> {
-                                if (!pendingNeedsResume) return@LifecycleEventObserver
-                                scope.launch {
+                                val attempt = updateGate.onResume() ?: return@LifecycleEventObserver
+                                runUpdate(attempt) {
                                     val store = GiantsRepository.get(this@MainActivity).store
                                     withContext(Dispatchers.IO) {
-                                        UpdateChecker.syncPendingUpdateState(
-                                            this@MainActivity,
-                                            store,
-                                        )
+                                        UpdateChecker.syncPendingUpdateState(this@MainActivity, store)
+                                        if (store.pendingUpdateApkPath().isBlank() ||
+                                            store.pendingUpdateVersionCode() <= BuildConfig.VERSION_CODE ||
+                                            !UpdateChecker.canInstallPackages(this@MainActivity)
+                                        ) {
+                                            null
+                                        } else {
+                                            UpdateChecker.resumePendingInstall(this@MainActivity, store)
+                                        }
                                     }
-                                    val pendingPath = withContext(Dispatchers.IO) {
-                                        store.pendingUpdateApkPath()
-                                    }
-                                    val pendingCode = withContext(Dispatchers.IO) {
-                                        store.pendingUpdateVersionCode()
-                                    }
-                                    if (pendingPath.isBlank() ||
-                                        pendingCode <= BuildConfig.VERSION_CODE ||
-                                        !UpdateChecker.canInstallPackages(this@MainActivity)
-                                    ) {
-                                        pendingNeedsResume = false
-                                        return@launch
-                                    }
-                                    pendingNeedsResume = false
-                                    updateStatus = "업데이트를 이어서 설치합니다…"
-                                    val result = withContext(Dispatchers.IO) {
-                                        UpdateChecker.resumePendingInstall(
-                                            this@MainActivity,
-                                            store,
-                                        )
-                                    }
-                                    handleInstallResult(result)
                                 }
                             }
-                            Lifecycle.Event.ON_STOP -> vm.stopPolling()
+                            Lifecycle.Event.ON_STOP -> {
+                                vm.stopPolling()
+                                updateGate.onStop()
+                                updateStatus = null
+                            }
                             else -> {}
                         }
                     }
@@ -288,23 +351,38 @@ class MainActivity : ComponentActivity() {
                     openEntryNonce = openTabNonce.intValue,
                     openGameId = openGameIdExtra.value,
                     openDetailTab = openDetailTabExtra.value,
+                    onDetailFocusConsumed = { nonce ->
+                        if (nonce == openTabNonce.intValue) {
+                            consumedDetailFocusNonce = nonce
+                            openDetailTabExtra.value = null
+                        }
+                    },
                     snapshot = snapshot,
                     standings = standings,
                     error = error,
                     refreshError = refreshError,
                     onDismissRefreshError = vm::clearRefreshError,
+                    offerNotificationPermission = Build.VERSION.SDK_INT >= 33 &&
+                        ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED,
+                    onNotificationGuideChoice = ::handleNotificationGuideChoice,
                     loading = snapshot == null && error == null && refreshError == null,
                     dayGames = dayGames,
                     dayGamesLoading = dayGamesLoading,
+                    daySchedule = daySchedule,
                     selectedDate = selectedDate,
+                    resultsToday = resultsToday,
                     onSelectDate = vm::selectDate,
                     secondsUntilRefresh = secondsUntilRefresh,
                     isRefreshing = isRefreshing,
                     onRefresh = vm::refreshNow,
                     onRefreshStandings = vm::refreshStandings,
                     onRefreshDayGames = vm::refreshDayGames,
-                    monthGames = monthGames,
+                    monthGames = monthForScreen?.games.orEmpty(),
                     calendarMonth = calendarMonth,
+                    monthSchedulePhase = monthForScreen?.phase ?: com.bossxor.lottegiants.ui.GameLoadPhase.LOADING,
+                    unverifiedMonthDays = monthForScreen?.unverifiedDays ?: 0,
+                    onRetryMonth = { vm.loadMonthGames(calendarMonth) },
                     onSelectMonth = vm::selectCalendarMonth,
                     weather = weather,
                     entryDate = entryDate,
@@ -315,7 +393,7 @@ class MainActivity : ComponentActivity() {
                     entryChangeDates = entryChangeDates,
                     onSelectEntryDate = vm::selectEntryDate,
                     onOpenEntrySmart = vm::openEntrySmart,
-                    teamCard = teamCard,
+                    teamCard = teamCard?.cardFor(myTeamCode),
                     batterLeaders = batterLeaders,
                     pitcherLeaders = pitcherLeaders,
                     themeMode = themeMode,
@@ -328,6 +406,7 @@ class MainActivity : ComponentActivity() {
                     onPlayerClick = { slot ->
                         vm.loadPlayerDetail(slot, viewingGame?.gameId ?: snapshot?.lotteGame?.gameId)
                     },
+                    onRosterPlayerClick = { slot -> vm.loadPlayerDetail(slot, null) },
                     onPitcherClick = { p -> vm.loadPitcherDetail(p) },
                     onLeaderPlayerClick = { p -> vm.loadPlayerFromLeader(p) },
                     onToggleFavorite = { code, name, team -> vm.toggleFavorite(code, name, team) },
@@ -336,14 +415,19 @@ class MainActivity : ComponentActivity() {
                     onSelectLiveGame = vm::selectLiveGame,
                     viewingGame = viewingGame,
                     viewingLoading = viewingLoading,
+                    viewingFailedGameId = viewingFailedGameId,
                     onOpenGame = vm::openGame,
                     onBackToLotte = vm::backToLotte,
                     onNeedFullRelay = vm::ensureFullRelay,
+                    incompleteRelayGame = vm.incompleteRelayGame.collectAsStateWithLifecycle().value,
                     resultsTeamCode = resultsTeamCode,
                     myTeamCode = myTeamCode,
                     onSelectResultsTeam = vm::setResultsTeam,
                     seasonGames = seasonGames,
                     seasonLoading = seasonLoading,
+                    seasonFailed = seasonFailed,
+                    onRetrySeason = vm::refreshSeasonGames,
+                    standingsPhase = standingsPhase,
                     onNeedSeasonGames = vm::ensureSeasonGames,
                     onNeedStandingsTab = vm::ensureStandingsTab,
                     onNeedResultsTab = vm::ensureResultsTab,
@@ -358,6 +442,8 @@ class MainActivity : ComponentActivity() {
                     onOpenTeamHistory = vm::openTeamHistory,
                     onOpenEntryForTeam = vm::openEntryForTeam,
                     onOpenLeadersForTeam = vm::openLeadersForTeam,
+                    onCheckUpdate = ::beginManualUpdate,
+                    checkingUpdate = updateBusy,
                     onExit = { finish() },
                 )
             }
@@ -370,12 +456,18 @@ class MainActivity : ComponentActivity() {
         applyOpenIntent(intent)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_OPEN_TAB_NONCE, openTabNonce.intValue)
+        outState.putInt(STATE_DETAIL_FOCUS_NONCE, consumedDetailFocusNonce)
+    }
+
     override fun onStop() {
         super.onStop()
         LauncherIcon.applyPending(this)
     }
 
-    private fun applyOpenIntent(intent: Intent?) {
+    private fun applyOpenIntent(intent: Intent?, advanceGeneration: Boolean = true) {
         var tab = intent?.getStringExtra(EXTRA_OPEN_TAB)
         var gameId = intent?.getStringExtra(EXTRA_GAME_ID)
         var detail = intent?.getStringExtra(EXTRA_DETAIL_TAB)
@@ -405,25 +497,30 @@ class MainActivity : ComponentActivity() {
         }
         openTabExtra.value = tab
         openGameIdExtra.value = gameId
-        openDetailTabExtra.value = detail
         val meaningful = !tab.isNullOrBlank() ||
             !gameId.isNullOrBlank() ||
             !detail.isNullOrBlank() ||
             data?.scheme == "sajik"
-        if (meaningful) openTabNonce.intValue++
+        if (meaningful && advanceGeneration) openTabNonce.intValue++
+        openDetailTabExtra.value = detail.takeUnless { openTabNonce.intValue == consumedDetailFocusNonce }
     }
 
-    private fun requestNotifIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-            }
+    private fun handleNotificationGuideChoice(choice: NotificationGuideChoice) {
+        val runtimePermissionRequired = Build.VERSION.SDK_INT >= 33
+        val alreadyGranted = runtimePermissionRequired &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (!notificationGuide.request(choice, runtimePermissionRequired, alreadyGranted)) return
+        try {
+            notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } catch (_: IllegalStateException) {
+            notificationGuide.permissionFinished()
+            Toast.makeText(this, "알림 요청을 열 수 없습니다. 필요할 때 설정에서 켜 주세요.", Toast.LENGTH_LONG).show()
         }
     }
 
     companion object {
+        private const val STATE_OPEN_TAB_NONCE = "home_open_tab_nonce"
+        private const val STATE_DETAIL_FOCUS_NONCE = "home_detail_focus_nonce"
         const val EXTRA_OPEN_TAB = "open_tab"
         const val EXTRA_GAME_ID = "game_id"
         const val EXTRA_DETAIL_TAB = "detail_tab"
@@ -448,15 +545,20 @@ private fun AppScaffold(
     openEntryNonce: Int,
     openGameId: String? = null,
     openDetailTab: String? = null,
+    onDetailFocusConsumed: (Int) -> Unit,
     snapshot: com.bossxor.lottegiants.domain.LiveSnapshot?,
     standings: List<com.bossxor.lottegiants.domain.TeamStanding>,
     error: String?,
     refreshError: String?,
     onDismissRefreshError: () -> Unit,
+    offerNotificationPermission: Boolean,
+    onNotificationGuideChoice: (NotificationGuideChoice) -> Unit,
     loading: Boolean,
     dayGames: List<com.bossxor.lottegiants.domain.MiniGame>,
     dayGamesLoading: Boolean,
+    daySchedule: DayScheduleStatus,
     selectedDate: java.time.LocalDate,
+    resultsToday: java.time.LocalDate,
     onSelectDate: (java.time.LocalDate) -> Unit,
     secondsUntilRefresh: Int,
     isRefreshing: Boolean,
@@ -465,6 +567,9 @@ private fun AppScaffold(
     onRefreshDayGames: () -> Unit,
     monthGames: List<com.bossxor.lottegiants.domain.MiniGame>,
     calendarMonth: java.time.YearMonth,
+    monthSchedulePhase: com.bossxor.lottegiants.ui.GameLoadPhase,
+    unverifiedMonthDays: Int,
+    onRetryMonth: () -> Unit,
     onSelectMonth: (java.time.YearMonth) -> Unit,
     weather: com.bossxor.lottegiants.domain.StadiumWeather?,
     entryDate: java.time.LocalDate,
@@ -486,6 +591,7 @@ private fun AppScaffold(
     favoritePlayers: List<com.bossxor.lottegiants.domain.FavoritePlayer>,
     favoriteStats: Map<String, com.bossxor.lottegiants.domain.PlayerDetail> = emptyMap(),
     onPlayerClick: (LineupSlot) -> Unit,
+    onRosterPlayerClick: (LineupSlot) -> Unit,
     onPitcherClick: (com.bossxor.lottegiants.domain.PitcherLine) -> Unit,
     onLeaderPlayerClick: (LeaderPlayer) -> Unit,
     onToggleFavorite: (String, String, String) -> Unit,
@@ -494,14 +600,19 @@ private fun AppScaffold(
     onSelectLiveGame: (String) -> Unit,
     viewingGame: LotteGameInfo?,
     viewingLoading: Boolean,
+    viewingFailedGameId: String?,
     onOpenGame: (String) -> Unit,
     onBackToLotte: () -> Unit,
     onNeedFullRelay: (String) -> Unit,
+    incompleteRelayGame: String?,
     resultsTeamCode: String,
     myTeamCode: String,
     onSelectResultsTeam: (String) -> Unit,
     seasonGames: List<com.bossxor.lottegiants.domain.MiniGame>,
     seasonLoading: Boolean,
+    seasonFailed: Boolean,
+    onRetrySeason: () -> Unit,
+    standingsPhase: GameLoadPhase,
     onNeedSeasonGames: () -> Unit,
     onNeedStandingsTab: () -> Unit,
     onNeedResultsTab: () -> Unit,
@@ -512,46 +623,56 @@ private fun AppScaffold(
     onSelectPlayersTeam: (String) -> Unit,
     onRefreshJersey: () -> Unit,
     overlayTeamCode: String,
-    overlayTeamCard: LotteTeamCard?,
+    overlayTeamCard: TeamHistorySelection<LotteTeamCard>?,
     onOpenTeamHistory: (String) -> Unit,
     onOpenEntryForTeam: (String) -> Unit,
     onOpenLeadersForTeam: (String) -> Unit,
+    onCheckUpdate: () -> Unit,
+    checkingUpdate: Boolean,
     onExit: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val store = remember { GiantsRepository.get(context).store }
     var tab by rememberSaveable { mutableIntStateOf(initialTab) }
-    var returnTab by remember { mutableIntStateOf(-1) }
-    var overlay by remember { mutableStateOf(if (openEntry) Overlay.EntryBoard else Overlay.None) }
-    var showPlayerSheet by remember { mutableStateOf(false) }
+    var returnTab by rememberSaveable { mutableIntStateOf(-1) }
+    var overlay by rememberSaveable { mutableStateOf(if (openEntry) Overlay.EntryBoard else Overlay.None) }
+    var handledOpenNonce by rememberSaveable { mutableIntStateOf(0) }
+    var showPlayerSheet by rememberSaveable { mutableStateOf(false) }
     var lastBackAt by remember { mutableLongStateOf(0L) }
-    var showOnboarding by remember { mutableStateOf(false) }
+    var showOnboarding by rememberSaveable { mutableStateOf(false) }
+    var closedOnboardingThisVisit by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        if (!store.isOnboardingDone()) {
+        if (!closedOnboardingThisVisit && !store.isOnboardingDone()) {
             showOnboarding = true
         }
     }
-    LaunchedEffect(initialTab) {
-        tab = initialTab
-        when (initialTab) {
+    LaunchedEffect(tab) {
+        when (tab) {
             1 -> onNeedResultsTab()
             2 -> onNeedPlayersTab()
             3 -> onNeedStandingsTab()
         }
     }
     LaunchedEffect(openEntryNonce) {
-        if (openEntryNonce == 0) return@LaunchedEffect
-        if (openEntry) {
+        val request = resolveHomeOpenRequest(openEntryNonce, handledOpenNonce, initialTab, openEntry, openGameId)
+            ?: return@LaunchedEffect
+        handledOpenNonce = request.generation
+        if (showPlayerSheet) {
+            showPlayerSheet = false
+            onClearPlayer()
+        }
+        if (request.openEntry) {
             overlay = Overlay.EntryBoard
             onOpenEntrySmart()
             return@LaunchedEffect
         }
         overlay = Overlay.None
-        tab = initialTab
-        val id = openGameId?.trim().orEmpty()
-        if (id.isNotBlank()) onOpenGame(id)
+        returnTab = -1
+        if (request.gameId == null) onBackToLotte()
+        tab = request.tab
+        request.gameId?.let(onOpenGame)
     }
 
     BackHandler {
@@ -561,12 +682,16 @@ private fun AppScaffold(
                 onClearPlayer()
             }
             overlay != Overlay.None -> overlay = Overlay.None
-            viewingGame != null -> {
+            viewingGame != null || viewingLoading || viewingFailedGameId != null -> {
                 onBackToLotte()
                 if (returnTab >= 0) {
                     tab = returnTab
                     returnTab = -1
                 }
+            }
+            tab == 0 && returnTab >= 0 -> {
+                tab = returnTab
+                returnTab = -1
             }
             tab != 0 -> tab = 0
             else -> {
@@ -582,29 +707,42 @@ private fun AppScaffold(
     }
 
     if (showOnboarding) {
+        val closeGuide: (NotificationGuideChoice) -> Unit = { choice ->
+            if (!closedOnboardingThisVisit) {
+                closedOnboardingThisVisit = true
+                showOnboarding = false
+                scope.launch {
+                    try {
+                        store.setOnboardingDone(true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        Toast.makeText(context, "안내를 닫았습니다. 설정을 저장하지 못해 다음에 다시 표시될 수 있습니다.", Toast.LENGTH_LONG).show()
+                    }
+                }
+                onNotificationGuideChoice(choice)
+            }
+        }
         AlertDialog(
-            onDismissRequest = { },
+            onDismissRequest = { closeGuide(NotificationGuideChoice.DISMISS) },
             title = { Text("집관 안내", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "경기 중 점수를 빨리 보려면 아래를 켜 두세요.\n\n" +
-                        "· 알림 허용\n" +
-                        "· 배터리 사용량 최적화 제외\n" +
-                        "· 삼성 잠자기 앱에서 빼기\n" +
-                        "· 홈 화면 위젯\n\n" +
-                        "설정에서 내 팀을 바꿀 수 있습니다.",
+                    "알림 없이도 점수와 경기 정보를 볼 수 있습니다. 경기 알림은 선택 사항입니다.\n\n" +
+                        "응원팀과 알림은 나중에 설정에서 바꿀 수 있고, 홈 화면 위젯도 필요할 때 추가할 수 있습니다.",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                 )
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            store.setOnboardingDone(true)
-                            showOnboarding = false
-                        }
-                    },
-                ) { Text("확인") }
+                TextButton(onClick = {
+                    closeGuide(if (offerNotificationPermission) NotificationGuideChoice.ALLOW else NotificationGuideChoice.CONTINUE)
+                }) {
+                    Text(if (offerNotificationPermission) "알림 허용" else "점수 보기")
+                }
             },
+            dismissButton = if (offerNotificationPermission) {
+                { TextButton(onClick = { closeGuide(NotificationGuideChoice.CONTINUE) }) { Text("점수 먼저 보기") } }
+            } else null,
         )
     }
 
@@ -615,16 +753,9 @@ private fun AppScaffold(
                 CompactBottomBar(
                     selectedTab = tab,
                     onSelectTab = { index ->
-                        if (index == 0) {
-                            returnTab = -1
-                            onBackToLotte()
-                        }
+                        if (index != tab || index == 0) returnTab = -1
+                        if (index == 0 || (tab == 0 && index != tab)) onBackToLotte()
                         tab = index
-                        when (index) {
-                            1 -> onNeedResultsTab()
-                            2 -> onNeedPlayersTab()
-                            3 -> onNeedStandingsTab()
-                        }
                     },
                 )
             }
@@ -635,7 +766,10 @@ private fun AppScaffold(
                 Overlay.TeamHistory -> TeamHistoryScreen(
                     onBack = { overlay = Overlay.None },
                     teamCode = overlayTeamCode,
-                    teamCard = overlayTeamCard,
+                    teamCard = overlayTeamCard?.cardFor(overlayTeamCode),
+                    seasonLoading = overlayTeamCard?.takeIf { it.teamCode == overlayTeamCode }?.loading == true,
+                    seasonFailed = overlayTeamCard?.takeIf { it.teamCode == overlayTeamCode }?.failed == true,
+                    onRetrySeason = { onOpenTeamHistory(overlayTeamCode) },
                 )
                 Overlay.EntryBoard -> EntryBoardScreen(
                     selectedDate = entryDate,
@@ -649,7 +783,7 @@ private fun AppScaffold(
                     teamName = teamCodeToName(overlayTeamCode).ifBlank { "롯데" },
                     onPlayerClick = { p ->
                         showPlayerSheet = true
-                        onPlayerClick(
+                        onRosterPlayerClick(
                             LineupSlot(
                                 batOrder = 0,
                                 name = p.name,
@@ -732,6 +866,7 @@ private fun AppScaffold(
                         onSelectLiveGame = onSelectLiveGame,
                         viewingGame = viewingGame,
                         viewingLoading = viewingLoading,
+                        viewingFailedGameId = viewingFailedGameId,
                         onOpenGame = onOpenGame,
                         onBackToLotte = {
                             onBackToLotte()
@@ -741,16 +876,24 @@ private fun AppScaffold(
                             }
                         },
                         onNeedFullRelay = onNeedFullRelay,
+                        incompleteRelayGame = incompleteRelayGame,
                         initialDetailTab = openDetailTab,
+                        detailFocusGameId = openGameId,
+                        onDetailFocusConsumed = onDetailFocusConsumed,
                         focusNonce = openEntryNonce,
                     )
                     1 -> ResultsScreen(
                         selectedDate = selectedDate,
+                        today = resultsToday,
                         games = dayGames,
                         loading = dayGamesLoading,
+                        daySchedule = daySchedule,
                         onSelectDate = onSelectDate,
                         calendarMonth = calendarMonth,
                         monthGames = monthGames,
+                        monthSchedulePhase = monthSchedulePhase,
+                        unverifiedMonthDays = unverifiedMonthDays,
+                        onRetryMonth = onRetryMonth,
                         onSelectMonth = onSelectMonth,
                         onRefresh = onRefreshDayGames,
                         refreshing = isRefreshing,
@@ -765,6 +908,8 @@ private fun AppScaffold(
                         myTeamCode = myTeamCode,
                         seasonGames = seasonGames,
                         seasonLoading = seasonLoading,
+                        seasonFailed = seasonFailed,
+                        onRetrySeason = onRetrySeason,
                     )
                     2 -> PlayersScreen(
                         favoritePlayers = favoritePlayers,
@@ -773,18 +918,14 @@ private fun AppScaffold(
                         playersTeamCode = playersTeamCode,
                         myTeamCode = myTeamCode,
                         loading = jerseyLoading,
-                        refreshing = isRefreshing && jerseyLoading,
+                        refreshing = jerseyLoading && jerseyPlayers.isNotEmpty(),
                         onSelectTeam = onSelectPlayersTeam,
                         onRefresh = onRefreshJersey,
                         onAppear = onNeedPlayersTab,
                         onRemoveFavorite = onRemoveFavorite,
-                        onOpenPlayerSearch = {
-                            onOpenLeadersForTeam(myTeamCode)
-                            overlay = Overlay.Leaders
-                        },
                         onFavoriteClick = { fav ->
                             showPlayerSheet = true
-                            onPlayerClick(
+                            onRosterPlayerClick(
                                 LineupSlot(
                                     batOrder = 0,
                                     name = fav.name,
@@ -795,7 +936,7 @@ private fun AppScaffold(
                         },
                         onJerseyClick = { p ->
                             showPlayerSheet = true
-                            onPlayerClick(
+                            onRosterPlayerClick(
                                 LineupSlot(
                                     batOrder = 0,
                                     name = p.name,
@@ -810,6 +951,7 @@ private fun AppScaffold(
                     )
                     3 -> StandingsScreen(
                         standings = standings,
+                        loadPhase = standingsPhase,
                         teamCard = teamCard,
                         batterLeaders = batterLeaders,
                         pitcherLeaders = pitcherLeaders,
@@ -834,6 +976,8 @@ private fun AppScaffold(
                     4 -> SettingsScreen(
                         themeMode = themeMode,
                         onThemeModeChange = onThemeModeChange,
+                        onCheckUpdate = onCheckUpdate,
+                        checkingUpdate = checkingUpdate,
                     )
                 }
             }
@@ -883,6 +1027,7 @@ private fun CompactBottomBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
             Row(
                 Modifier
                     .fillMaxWidth()
+                    .selectableGroup()
                     .padding(horizontal = 6.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -892,14 +1037,19 @@ private fun CompactBottomBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
                     Column(
                         Modifier
                             .weight(1f)
-                            .clickable { onSelectTab(index) }
+                            .heightIn(min = 48.dp)
+                            .selectable(
+                                selected = selected,
+                                role = Role.Tab,
+                                onClick = { onSelectTab(index) },
+                            )
                             .padding(vertical = 2.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
                         Icon(
                             item.icon,
-                            contentDescription = item.label,
+                            contentDescription = null,
                             modifier = Modifier.size(20.dp),
                             tint = tint,
                         )
@@ -907,6 +1057,7 @@ private fun CompactBottomBar(selectedTab: Int, onSelectTab: (Int) -> Unit) {
                         Text(
                             item.label,
                             fontSize = 10.sp,
+                            textAlign = TextAlign.Center,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             color = tint,
                         )

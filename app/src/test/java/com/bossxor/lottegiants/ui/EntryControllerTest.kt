@@ -94,8 +94,84 @@ class EntryControllerTest {
             assertEquals("resolved", c.changes.value?.registered?.single()?.playerCode)
         } finally { scope.cancel(); gate.complete(Unit) }
     }
+    @Test fun lateBackgroundDuplicateCannotContradictSelectedNoticeAndRetryCanCorrectIt() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        val backgroundStarted = CompletableDeferred<Unit>()
+        var todayRequests = 0
+        val c = EntryController(this, { day, _ ->
+            if (day == today) {
+                when (++todayRequests) {
+                    1 -> entry(day)
+                    2 -> {
+                        backgroundStarted.complete(Unit)
+                        gate.await()
+                        DayEntryChanges(date = day.toString())
+                    }
+                    else -> DayEntryChanges(date = day.toString())
+                }
+            } else DayEntryChanges(date = day.toString())
+        }, { today }, { _, _ -> setOf(today) }, { today })
+        c.open("LT")
+        backgroundStarted.await()
+        gate.complete(Unit)
+        yield()
+        yield()
+        assertEquals("등록 1 · 말소 0", c.recent.value.first().summary)
+        assertTrue(today in c.dates.value)
+        c.load(today).join()
+        assertEquals("변동 없음", c.recent.value.first().summary)
+        assertFalse(today in c.dates.value)
+        assertEquals(c.changes.value, c.recent.value.first().changes)
+    }
     @Test fun unknownDayCannotBePresentedAsNoChanges() {
         assertEquals("확인 중", EntryDayResult(today).summary)
         assertTrue(EntryDayResult(today, failed = true).summary.startsWith("조회 실패"))
+    }
+    @Test fun confirmedCorrectionClearsDotEvenAfterMonthSummaryReturnsOldRow() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var exists = true
+        try {
+            val c = EntryController(scope, { d, _ ->
+                if (exists && d == today) entry(d) else DayEntryChanges(date = d.toString())
+            }, { today }, { _, _ -> setOf(today) }, { today })
+            c.open("LT")
+            c.load(today).join()
+            assertTrue(today in c.dates.value)
+            exists = false
+            c.select(today)
+            c.load(today).join()
+            assertFalse(today in c.dates.value)
+            exists = true
+            c.load(today).join()
+            assertTrue(today in c.dates.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+    @Test fun delayedOlderSummaryCannotRestoreACorrectedDot() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val older = CompletableDeferred<Unit>()
+        var requestsToday = 0
+        try {
+            val c = EntryController(scope, { d, _ ->
+                if (d != today) DayEntryChanges(date = d.toString())
+                else when (++requestsToday) {
+                    1 -> entry(d)
+                    2 -> { older.await(); entry(d) }
+                    else -> DayEntryChanges(date = d.toString())
+                }
+            }, { today }, { _, _ -> emptySet() }, { today })
+            c.open("LT")
+            assertTrue(today in c.dates.value)
+            c.load(today).join()
+            assertFalse(today in c.dates.value)
+            older.complete(Unit)
+            yield()
+            assertFalse(today in c.dates.value)
+            assertEquals("변동 없음", c.recent.value.first().summary)
+        } finally {
+            scope.cancel()
+            older.complete(Unit)
+        }
     }
 }

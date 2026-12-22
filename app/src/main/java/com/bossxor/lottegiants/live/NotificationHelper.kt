@@ -45,6 +45,10 @@ import com.bossxor.lottegiants.domain.WinProb
 import com.bossxor.lottegiants.domain.estimateLotteWinProb
 import com.bossxor.lottegiants.domain.inningLabel
 import com.bossxor.lottegiants.domain.kboToday
+import com.bossxor.lottegiants.domain.KBO_ZONE
+import com.bossxor.lottegiants.domain.kboDayStart
+import com.bossxor.lottegiants.domain.normalizeKboIsoDate
+import java.time.Instant
 import com.bossxor.lottegiants.domain.focusName
 import com.bossxor.lottegiants.domain.teamAccentColor
 import com.bossxor.lottegiants.domain.teamLogoUrl
@@ -257,20 +261,29 @@ object NotificationHelper {
         ignoreLeadWindow: Boolean = false,
     ): LotteGameInfo? {
         if (snap == null) return null
-        val today = kboToday().toString()
-        val g = snap.lotteGame
-        if (g != null && g.status == GameStatus.LIVE) return g
-        if (g != null && (g.gameDate == today || g.gameDate.isBlank())) {
+        val seoulNow = Instant.ofEpochMilli(nowMillis).atZone(KBO_ZONE)
+        val today = kboToday(seoulNow)
+        fun usable(game: LotteGameInfo): Boolean {
+            val day = normalizeKboIsoDate(game.gameDate)
+            if (game.status != GameStatus.LIVE) return day >= today.toString()
+            return day == today.toString() || (day == today.minusDays(1).toString() &&
+                snap.updatedAtMillis in kboDayStart(seoulNow).toInstant().toEpochMilli()..nowMillis)
+        }
+        val g = snap.lotteGame?.takeIf(::usable)
+        val next = snap.nextLotteGame?.takeIf(::usable)
+        if (g?.status == GameStatus.LIVE) return g
+        if (next?.status == GameStatus.LIVE) return next
+        if (g != null && normalizeKboIsoDate(g.gameDate) == today.toString()) {
             if (g.status == GameStatus.ENDED || g.status == GameStatus.CANCELED) return g
             if (ignoreLeadWindow || shouldPostLiveNotification(g, leadMinutes, nowMillis)) return g
             return null
         }
         if (allowUpcoming) {
-            snap.nextLotteGame
+            next
                 ?.takeIf { ignoreLeadWindow || shouldPostLiveNotification(it, leadMinutes, nowMillis) }
                 ?.let { return it }
         }
-        snap.lastLotteGame?.takeIf { it.gameDate == today }?.let { return it }
+        snap.lastLotteGame?.takeIf { normalizeKboIsoDate(it.gameDate) == today.toString() }?.let { return it }
         return null
     }
 
@@ -295,7 +308,7 @@ object NotificationHelper {
     fun finishedLiveKey(game: LotteGameInfo): String =
         game.gameId.ifBlank { game.gameDate }
 
-    suspend fun refreshLiveNotificationIfNeeded(context: Context) {
+    suspend fun refreshLiveNotificationIfNeeded(context: Context, allowServiceStart: Boolean = true) {
         val app = context.applicationContext
         val repo = com.bossxor.lottegiants.data.GiantsRepository.get(app)
         if (!repo.store.isAlertsMasterEnabled() || !repo.store.isLiveScoreEnabled()) return
@@ -323,7 +336,7 @@ object NotificationHelper {
         warmLiveLogos(app, game)
         val n = buildLiveNotification(app, game, mode, snap.winProbSeries, snap.nextLotteGame)
         notifyLive(app, n, liveNotificationKey(app, game, mode, snap.nextLotteGame))
-        if (game.status == GameStatus.LIVE) {
+        if (allowServiceStart && game.status == GameStatus.LIVE) {
             LiveScoreService.start(app)
         }
     }
@@ -334,10 +347,11 @@ object NotificationHelper {
         mode: LiveDisplayMode = LiveDisplayMode.FULL,
         winProbSeries: List<WinProbPoint> = emptyList(),
         nextGame: LotteGameInfo? = null,
+        preview: Boolean = false,
     ): Notification {
         val intent = PendingIntent.getActivity(
             context, 0,
-            openAppIntent(context, "live", game?.gameId.orEmpty()),
+            openAppIntent(context, "live", if (preview) "" else game?.gameId.orEmpty()),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -378,7 +392,7 @@ object NotificationHelper {
 
         val builder = NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title)
+            .setContentTitle(if (preview) "미리보기 · $title" else title)
             .setContentText(text)
             .setContentIntent(intent)
             .setOngoing(useNowBar || !finished)
@@ -485,6 +499,7 @@ object NotificationHelper {
                 .setDeleteIntent(hide)
         }
 
+        if (preview) builder.setDeleteIntent(null).setTimeoutAfter(15_000L)
         val notification = builder.build()
         if (useNowBar && statusChipText.isNotBlank()) {
             notification.extras.putString("android.shortCriticalText", statusChipText)

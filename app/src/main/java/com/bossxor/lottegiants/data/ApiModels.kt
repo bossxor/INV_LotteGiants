@@ -1,6 +1,7 @@
 package com.bossxor.lottegiants.data
 
 import kotlinx.serialization.Serializable
+import java.io.IOException
 
 @Serializable
 data class ScheduleResponse(
@@ -8,6 +9,12 @@ data class ScheduleResponse(
     val success: Boolean = false,
     val result: ScheduleResult? = null,
 )
+
+/** A provider error is not proof that the selected date has no games. */
+internal fun ScheduleResponse.requireScheduleGames(): List<GameDto> {
+    if (!success || result == null) throw IOException("경기 일정을 받아오지 못했어요.")
+    return result.games
+}
 
 @Serializable
 data class ScheduleResult(
@@ -155,12 +162,12 @@ data class LineupPitcherDto(
 data class GameStateDto(
     val homeScore: String = "0",
     val awayScore: String = "0",
-    val homeHit: String = "0",
-    val awayHit: String = "0",
-    val homeError: String = "0",
-    val awayError: String = "0",
-    val homeBallFour: String = "0",
-    val awayBallFour: String = "0",
+    val homeHit: String? = null,
+    val awayHit: String? = null,
+    val homeError: String? = null,
+    val awayError: String? = null,
+    val homeBallFour: String? = null,
+    val awayBallFour: String? = null,
     val pitcher: String? = null,
     val batter: String? = null,
     val strike: String = "0",
@@ -218,6 +225,11 @@ data class StandingsResponse(
     val success: Boolean = false,
     val result: StandingsResult? = null,
 )
+
+internal fun StandingsResponse.requireStandingRows(): List<TeamStatDto> {
+    check(success) { "순위 조회 실패: $code" }
+    return checkNotNull(result) { "순위 응답 누락" }.seasonTeamStats
+}
 
 @Serializable
 data class StandingsResult(

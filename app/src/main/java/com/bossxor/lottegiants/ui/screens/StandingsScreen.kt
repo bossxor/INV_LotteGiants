@@ -2,6 +2,7 @@ package com.bossxor.lottegiants.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -23,6 +24,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,10 +40,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bossxor.lottegiants.domain.hasSeasonTrend
 import com.bossxor.lottegiants.domain.LOTTE_TEAM_CODE
+import com.bossxor.lottegiants.ui.GameLoadPhase
+import com.bossxor.lottegiants.ui.resolveStandingsBase
 import com.bossxor.lottegiants.domain.LeaderPlayer
 import com.bossxor.lottegiants.domain.LotteTeamCard
 import com.bossxor.lottegiants.domain.MiniGame
@@ -89,15 +97,14 @@ fun StandingsScreen(
     onToggleFavorite: (LeaderPlayer) -> Unit = {},
     onLeaderClick: (LeaderPlayer) -> Unit = {},
     myTeamCode: String = LOTTE_TEAM_CODE,
+    loadPhase: GameLoadPhase = if (refreshing) GameLoadPhase.LOADING else GameLoadPhase.READY,
 ) {
     val focusCode = myTeamCode.ifBlank { LOTTE_TEAM_CODE }
     val focusName = teamCodeToName(focusCode).ifBlank { "롯데" }
     val tableScroll = androidx.compose.foundation.rememberScrollState() // 큰 글자에서 표 전체가 함께 가로 스크롤
-    var baseTeamId by remember(standings, focusCode) {
-        mutableStateOf(
-            standings.firstOrNull { it.teamId.equals(focusCode, true) }?.teamId
-                ?: standings.firstOrNull()?.teamId.orEmpty(),
-        )
+    var selectedBaseTeamId by rememberSaveable(focusCode) { mutableStateOf("") }
+    val baseTeamId = remember(standings, selectedBaseTeamId, focusCode) {
+        resolveStandingsBase(standings.map { it.teamId }, selectedBaseTeamId, focusCode)
     }
     val baseTeam = remember(standings, baseTeamId) {
         standings.firstOrNull { it.teamId == baseTeamId }
@@ -135,7 +142,8 @@ fun StandingsScreen(
                     onValueChange = { query = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    placeholder = { Text("선수 이름 검색 · ☆ 즐겨찾기") },
+                    label = { Text("선수 이름 검색") },
+                    placeholder = { Text("즐겨찾기할 선수 이름") },
                 )
                 val q = query.trim()
                 if (q.isNotBlank()) {
@@ -168,12 +176,14 @@ fun StandingsScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = if (p.playerCode in favoriteCodes) Icons.Filled.Star else Icons.Outlined.Star,
-                                    contentDescription = "즐겨찾기",
-                                    tint = if (p.playerCode in favoriteCodes) LotteGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.clickable { onToggleFavorite(p) },
-                                )
+                                val isFavorite = p.playerCode in favoriteCodes
+                                IconButton(onClick = { onToggleFavorite(p) }, enabled = p.playerCode.isNotBlank()) {
+                                    Icon(
+                                        imageVector = if (isFavorite) Icons.Filled.Star else Icons.Outlined.Star,
+                                        contentDescription = if (isFavorite) "${p.name} 즐겨찾기 해제" else "${p.name} 즐겨찾기 추가",
+                                        tint = if (isFavorite) LotteGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                             }
                         }
                     }
@@ -230,7 +240,7 @@ fun StandingsScreen(
             }
 
             // ── 섹션 1: 롯데 시즌 트렌드 ──
-            if (teamCard != null && (teamCard.currentRank > 0 || teamCard.rankHistory.isNotEmpty() || teamCard.streak.isNotBlank())) {
+            if (teamCard != null && teamCard.hasSeasonTrend()) {
                 item {
                     SectionHeader(
                         title = "$focusName 시즌 트렌드",
@@ -270,7 +280,7 @@ fun StandingsScreen(
             }
 
             // ── 섹션 3: KBO 순위표 ──
-            stickyHeader {
+            if (standings.isNotEmpty()) stickyHeader {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     color = MaterialTheme.colorScheme.background,
@@ -295,7 +305,7 @@ fun StandingsScreen(
                                 isLotte = true,
                                 compact = true,
                                 scroll = tableScroll,
-                                onClick = { baseTeamId = lotteStanding.teamId },
+                                onClick = { selectedBaseTeamId = lotteStanding.teamId },
                             )
                         }
                         Spacer(Modifier.height(6.dp))
@@ -360,9 +370,23 @@ fun StandingsScreen(
 
             if (standings.isEmpty()) {
                 item {
-                    EmptyRetry(message = "순위 데이터를 불러오지 못했습니다.", onRetry = onRefresh)
+                    SectionHeader(title = "KBO 순위표", subtitle = "")
+                    when (loadPhase) {
+                        GameLoadPhase.IDLE, GameLoadPhase.LOADING -> {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 20.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        GameLoadPhase.FAILED -> EmptyRetry(message = "순위 데이터를 불러오지 못했습니다.", onRetry = onRefresh)
+                        GameLoadPhase.READY -> EmptyRetry(message = "표시할 순위 데이터가 없습니다.", onRetry = onRefresh)
+                    }
                 }
             } else {
+                if (loadPhase == GameLoadPhase.FAILED) {
+                    item(key = "standings-update-failed") {
+                        EmptyRetry(message = "최신 순위를 불러오지 못해 이전 순위를 표시합니다.", onRetry = onRefresh)
+                    }
+                }
                 itemsIndexed(standings, key = { _, t -> t.teamId }) { index, t ->
                     Column {
                         // 5–6위 사이 포스트시즌 컷
@@ -376,7 +400,7 @@ fun StandingsScreen(
                             isBase = t.teamId == baseTeamId,
                             isLotte = t.teamId.equals(focusCode, true),
                             scroll = tableScroll,
-                            onClick = { baseTeamId = t.teamId },
+                            onClick = { selectedBaseTeamId = t.teamId },
                         )
                     }
                 }
@@ -771,7 +795,10 @@ private fun StandingRowBody(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .then(
+                if (compact) Modifier.clickable(role = Role.Button, onClick = onClick)
+                else Modifier.selectable(selected = isBase, role = Role.RadioButton, onClick = onClick),
+            ),
         shape = RoundedCornerShape(if (compact) 12.dp else 14.dp),
         color = if (isBase) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent,
         tonalElevation = 0.dp,
@@ -800,10 +827,12 @@ private fun StandingRowBody(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     t.teamName,
+                    modifier = Modifier.weight(1f),
                     color = textColor,
                     fontWeight = weight,
                     fontSize = 13.sp,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(

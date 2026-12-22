@@ -3,6 +3,7 @@ package com.bossxor.lottegiants.data
 import com.bossxor.lottegiants.domain.LeaderPlayer
 import com.bossxor.lottegiants.domain.LineupSlot
 import com.bossxor.lottegiants.domain.PlayerDetail
+import com.bossxor.lottegiants.domain.gameBattingLine
 import com.bossxor.lottegiants.domain.isPitcherPosition
 import com.bossxor.lottegiants.domain.playerPhotoUrl
 import java.time.LocalDate
@@ -21,7 +22,8 @@ internal class PlayerSource(
     ): PlayerDetail = playerFlight.run(Triple(playerCode, fallback, gameIdHint)) {
         val today = LocalDate.now()
         val fmt = DateTimeFormatter.ISO_LOCAL_DATE
-        val resolvedCode = playerCode.ifBlank {
+        val selectedCode = playerCode.ifBlank { fallback?.playerCode.orEmpty() }
+        val resolvedCode = selectedCode.ifBlank {
             val name = fallback?.name.orEmpty()
             if (name.isBlank()) ""
             else runCatching {
@@ -44,7 +46,7 @@ internal class PlayerSource(
                 .maxByOrNull { it.gameDateTime }
                 ?.gameId
 
-        var detail = basePlayerFromLineup(fallback, resolvedCode)
+        var detail = basePlayerFromLineup(fallback, resolvedCode, gameIdHint)
 
         if (!hintId.isNullOrBlank()) {
             val preview = runCatching { previews.get(hintId) }.getOrNull()
@@ -55,15 +57,8 @@ internal class PlayerSource(
                 preview?.awayTopPlayer,
             )
             val match = blocks.firstOrNull {
-                resolvedCode.isNotBlank() && (
-                    it.playerCode == resolvedCode ||
-                        it.playerInfo?.pCode == resolvedCode ||
-                        it.currentSeasonStats?.playerCode == resolvedCode
-                    )
-            } ?: blocks.firstOrNull {
-                resolvedCode.isBlank() &&
-                    fallback?.name?.isNotBlank() == true &&
-                    it.playerInfo?.name == fallback.name
+                resolvedCode.isNotBlank() && listOfNotNull(it.playerCode, it.playerInfo?.pCode, it.currentSeasonStats?.playerCode)
+                    .filter { code -> code.isNotBlank() }.distinct().singleOrNull() == resolvedCode
             }
             if (match != null) {
                 detail = mergePreviewPlayer(detail, match)
@@ -73,6 +68,8 @@ internal class PlayerSource(
             val entryPlayer = listOfNotNull(relay?.homeEntry, relay?.awayEntry)
                 .flatMap { it.batter + it.pitcher }
                 .firstOrNull { resolvedCode.isNotBlank() && it.pcode == resolvedCode }
+            // A recent-game lookup for biographical context is not a jersey source.
+            detail = detail.copy(backNumber = detailJersey(fallback?.backNumber.orEmpty(), gameIdHint, selectedCode, relay, preview))
             if (entryPlayer != null) {
                 detail = detail.copy(
                     name = detail.name.ifBlank { entryPlayer.name },
@@ -89,12 +86,11 @@ internal class PlayerSource(
 
         detail.copy(
             photoUrl = if (detail.playerCode.isNotBlank()) playerPhotoUrl(detail.playerCode) else "",
-        ).let { withKeuboSeasonStats(it) }.let { PlayerBiographySource.enrich(it, api) }
+        ).let { player -> playerStatSeason(gameIdHint)?.let { season -> withKeuboSeasonStats(player, season) } ?: player }.let { PlayerBiographySource.enrich(it, api) }
     }
 
     /** 프리뷰에 없는 선수라도 루타(Keubo) 시즌 스탯으로 보강. 투수/타자 힌트를 존중한다. */
-    private suspend fun withKeuboSeasonStats(detail: PlayerDetail): PlayerDetail {
-        val season = LocalDate.now().let { if (it.monthValue < 3) it.year - 1 else it.year }
+    private suspend fun withKeuboSeasonStats(detail: PlayerDetail, season: Int): PlayerDetail {
         val code = detail.playerCode
         val name = detail.name
         val pitcherHint = detail.isPitcher || isPitcherPosition(detail.position)
@@ -123,14 +119,14 @@ internal class PlayerSource(
             val seeded = pitcher.toLeader(true)
             return detail.copy(
                 name = detail.name.ifBlank { seeded.name },
-                seasonGames = if (detail.seasonGames > 0) detail.seasonGames else seeded.games,
+                seasonGames = detail.seasonGames ?: pitcher.games,
                 pitcherEra = detail.pitcherEra.ifBlank { seeded.era },
-                pitcherWins = if (detail.pitcherWins > 0) detail.pitcherWins else seeded.wins,
-                pitcherLosses = if (detail.pitcherLosses > 0) detail.pitcherLosses else seeded.losses,
-                pitcherSo = if (detail.pitcherSo > 0) detail.pitcherSo else seeded.so,
+                pitcherWins = detail.pitcherWins ?: pitcher.wins,
+                pitcherLosses = detail.pitcherLosses ?: pitcher.losses,
+                pitcherSo = detail.pitcherSo ?: pitcher.so,
                 pitcherInn = detail.pitcherInn.ifBlank { seeded.ip },
-                pitcherSaves = if (detail.pitcherSaves > 0) detail.pitcherSaves else seeded.saves,
-                pitcherHolds = if (detail.pitcherHolds > 0) detail.pitcherHolds else seeded.holds,
+                pitcherSaves = detail.pitcherSaves ?: pitcher.saves,
+                pitcherHolds = detail.pitcherHolds ?: pitcher.holds,
                 pitcherWhip = detail.pitcherWhip.ifBlank { seeded.whip },
                 isPitcher = true,
             )
@@ -142,14 +138,14 @@ internal class PlayerSource(
             return detail.copy(
                 name = detail.name.ifBlank { seeded.name },
                 seasonAvg = detail.seasonAvg.ifBlank { seeded.avg },
-                seasonGames = if (detail.seasonGames > 0) detail.seasonGames else seeded.games,
-                seasonHits = if (detail.seasonHits > 0) detail.seasonHits else seeded.hits,
-                seasonHr = if (detail.seasonHr > 0) detail.seasonHr else seeded.hr,
-                seasonRbi = if (detail.seasonRbi > 0) detail.seasonRbi else seeded.rbi,
+                seasonGames = detail.seasonGames ?: batter.games,
+                seasonHits = detail.seasonHits ?: batter.hits,
+                seasonHr = detail.seasonHr ?: batter.hr,
+                seasonRbi = detail.seasonRbi ?: batter.rbi,
                 seasonObp = detail.seasonObp.ifBlank { seeded.obp },
                 seasonOps = detail.seasonOps.ifBlank { seeded.ops },
                 seasonSlg = detail.seasonSlg.ifBlank { seeded.slg },
-                seasonSb = if (detail.seasonSb > 0) detail.seasonSb else seeded.sb,
+                seasonSb = detail.seasonSb ?: batter.sb,
                 isPitcher = false,
             )
         }
@@ -158,14 +154,14 @@ internal class PlayerSource(
         val seeded = pitcher.toLeader(true)
         return detail.copy(
             name = detail.name.ifBlank { seeded.name },
-            seasonGames = if (detail.seasonGames > 0) detail.seasonGames else seeded.games,
+            seasonGames = detail.seasonGames ?: pitcher.games,
             pitcherEra = detail.pitcherEra.ifBlank { seeded.era },
-            pitcherWins = if (detail.pitcherWins > 0) detail.pitcherWins else seeded.wins,
-            pitcherLosses = if (detail.pitcherLosses > 0) detail.pitcherLosses else seeded.losses,
-            pitcherSo = if (detail.pitcherSo > 0) detail.pitcherSo else seeded.so,
+            pitcherWins = detail.pitcherWins ?: pitcher.wins,
+            pitcherLosses = detail.pitcherLosses ?: pitcher.losses,
+            pitcherSo = detail.pitcherSo ?: pitcher.so,
             pitcherInn = detail.pitcherInn.ifBlank { seeded.ip },
-            pitcherSaves = if (detail.pitcherSaves > 0) detail.pitcherSaves else seeded.saves,
-            pitcherHolds = if (detail.pitcherHolds > 0) detail.pitcherHolds else seeded.holds,
+            pitcherSaves = detail.pitcherSaves ?: pitcher.saves,
+            pitcherHolds = detail.pitcherHolds ?: pitcher.holds,
             pitcherWhip = detail.pitcherWhip.ifBlank { seeded.whip },
             isPitcher = true,
         )
@@ -173,20 +169,20 @@ internal class PlayerSource(
 
     private fun pickLeaderByName(name: String, leaders: List<LeaderPlayer>): LeaderPlayer? {
         val hits = leaders.filter { it.name == name }
-        return hits.firstOrNull { it.isLotte }
+        return hits.takeIf { it.isNotEmpty() && it.map { p -> p.playerCode }.distinct().singleOrNull()?.isNotBlank() == true }?.first()
     }
 
-    private fun basePlayerFromLineup(slot: LineupSlot?, code: String): PlayerDetail {
+    private fun basePlayerFromLineup(slot: LineupSlot?, code: String, gameId: String?): PlayerDetail {
         val c = code.ifBlank { slot?.playerCode.orEmpty() }
         val pitcher = slot?.isPitcher == true || isPitcherPosition(slot?.position.orEmpty())
         return PlayerDetail(
             playerCode = c,
             name = slot?.name.orEmpty(),
-            backNumber = slot?.backNumber.orEmpty(),
+            backNumber = printedJersey(slot?.backNumber),
             hitType = slot?.hitType.orEmpty(),
             position = slot?.position.orEmpty(),
             seasonAvg = slot?.seasonAvg?.let { String.format("%.3f", it) }.orEmpty(),
-            todayLine = if (slot != null) "${slot.todayHits}/${slot.todayAtBats}" else "",
+            todayLine = gameBattingLine(slot, gameId),
             photoUrl = if (c.isNotBlank()) playerPhotoUrl(c) else "",
             isPitcher = pitcher,
         )
@@ -199,9 +195,8 @@ internal class PlayerSource(
             isPitcherPosition(base.position) ||
             stats?.era != null || stats?.inn != null
         return base.copy(
-            playerCode = info?.pCode ?: block.playerCode ?: base.playerCode,
+            playerCode = base.playerCode,
             name = info?.name?.takeIf { it.isNotBlank() } ?: base.name,
-            backNumber = info?.backnum?.takeIf { it.isNotBlank() } ?: base.backNumber,
             hitType = info?.hitType?.takeIf { it.isNotBlank() } ?: base.hitType,
             birth = info?.birth.orEmpty(),
             heightCm = info?.height.orEmpty(),
@@ -214,9 +209,9 @@ internal class PlayerSource(
             seasonRbi = stats?.rbi ?: base.seasonRbi,
             seasonObp = stats?.obp?.let { String.format("%.3f", it) }.orEmpty(),
             pitcherEra = stats?.era.orEmpty(),
-            pitcherWins = stats?.w ?: 0,
-            pitcherLosses = stats?.l ?: 0,
-            pitcherSo = stats?.kk ?: 0,
+            pitcherWins = stats?.w ?: base.pitcherWins,
+            pitcherLosses = stats?.l ?: base.pitcherLosses,
+            pitcherSo = stats?.kk ?: base.pitcherSo,
             pitcherInn = stats?.inn.orEmpty(),
             isPitcher = isPitcher || base.isPitcher,
             hotCold = block.hotColdZone.map { it.toDomain() }.ifEmpty { base.hotCold },

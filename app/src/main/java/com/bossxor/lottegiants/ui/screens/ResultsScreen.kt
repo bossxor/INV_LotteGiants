@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -26,6 +28,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -35,6 +38,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -46,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -54,6 +60,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlin.math.abs
@@ -62,8 +69,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bossxor.lottegiants.domain.GameStatus
@@ -80,6 +89,13 @@ import com.bossxor.lottegiants.domain.isTeamHome
 import com.bossxor.lottegiants.domain.kboToday
 import com.bossxor.lottegiants.domain.teamCodeToName
 import com.bossxor.lottegiants.domain.teamWon
+import com.bossxor.lottegiants.ui.DayScheduleStatus
+import com.bossxor.lottegiants.ui.GameLoadPhase
+import com.bossxor.lottegiants.ui.daySchedulePresentation
+import com.bossxor.lottegiants.ui.filterResultGames
+import com.bossxor.lottegiants.ui.teamSeasonSelection
+import com.bossxor.lottegiants.ui.calendarNoGamesMessage
+import com.bossxor.lottegiants.ui.isSeasonResults
 import com.bossxor.lottegiants.ui.LotteGold
 import com.bossxor.lottegiants.ui.LotteRed
 import com.bossxor.lottegiants.ui.LoseRed
@@ -118,9 +134,18 @@ fun ResultsScreen(
     seasonGames: List<MiniGame> = emptyList(),
     seasonLoading: Boolean = false,
     myTeamCode: String = LOTTE_TEAM_CODE,
+    daySchedule: DayScheduleStatus = DayScheduleStatus(
+        selectedDate,
+        if (loading) GameLoadPhase.LOADING else GameLoadPhase.READY,
+    ),
+    seasonFailed: Boolean = false,
+    onRetrySeason: () -> Unit = onRefresh,
+    monthSchedulePhase: GameLoadPhase = GameLoadPhase.READY,
+    unverifiedMonthDays: Int = 0,
+    onRetryMonth: () -> Unit = onRefresh,
+    today: LocalDate = kboToday(),
 ) {
-    var mode by remember { mutableIntStateOf(0) } // 0 list, 1 calendar
-    val today = remember { kboToday() }
+    var mode by rememberSaveable { mutableIntStateOf(0) } // 0 list, 1 calendar
     val listMonth = remember(selectedDate) { YearMonth.from(selectedDate) }
     val monthDates = remember(listMonth) {
         (1..listMonth.lengthOfMonth()).map { listMonth.atDay(it) }
@@ -158,9 +183,10 @@ fun ResultsScreen(
         }
     }
 
+    val seasonMode = isSeasonResults(calendarMode = mode == 1, teamCode = resultsTeamCode)
     PullToRefreshBox(
-        isRefreshing = refreshing,
-        onRefresh = onRefresh,
+        isRefreshing = if (seasonMode) seasonLoading else refreshing,
+        onRefresh = if (seasonMode) onRetrySeason else onRefresh,
         modifier = Modifier.fillMaxSize(),
     ) {
         Column(
@@ -178,12 +204,15 @@ fun ResultsScreen(
                     subtitle = "경기를 누르면 상세",
                     modifier = Modifier.weight(1f),
                 )
-                ModeChip("리스트", mode == 0) { mode = 0 }
-                Spacer(Modifier.width(6.dp))
-                ModeChip("캘린더", mode == 1) { mode = 1 }
+                Row(Modifier.selectableGroup()) {
+                    ModeChip("리스트", mode == 0) { mode = 0 }
+                    Spacer(Modifier.width(6.dp))
+                    ModeChip("캘린더", mode == 1) { mode = 1 }
+                }
             }
             Spacer(Modifier.height(10.dp))
             LazyRow(
+                modifier = Modifier.selectableGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(vertical = 2.dp),
             ) {
@@ -206,9 +235,10 @@ fun ResultsScreen(
                         monthGames = monthGames,
                         calendarMonth = calendarMonth,
                         seasonLoading = seasonLoading,
+                        seasonFailed = seasonFailed,
                         loading = seasonLoading && seasonGames.isEmpty() && monthGames.none { it.involvesTeam(resultsTeamCode) },
                         onOpenGame = onOpenGame,
-                        onRetry = onRefresh,
+                        onRetry = onRetrySeason,
                         modifier = Modifier.weight(1f),
                     )
                 } else {
@@ -246,6 +276,7 @@ fun ResultsScreen(
                     val chipWidth = 52.dp
                     val sidePad = ((maxWidth - chipWidth) / 2).coerceAtLeast(2.dp)
                     LazyRow(
+                        modifier = Modifier.selectableGroup(),
                         state = dateListState,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(horizontal = sidePad, vertical = 4.dp),
@@ -265,7 +296,10 @@ fun ResultsScreen(
                 }
                 Spacer(Modifier.height(8.dp))
                 val focus = myTeamCode.ifBlank { LOTTE_TEAM_CODE }
-                val visibleGames = remember(games, focus) { games.distinctBy { it.gameId }.sortedWith(teamFirstComparator(focus)) }
+                val presentation = daySchedulePresentation(selectedDate, daySchedule, games)
+                val visibleGames = remember(presentation.games, focus) {
+                    presentation.games.distinctBy { it.gameId }.sortedWith(teamFirstComparator(focus))
+                }
                 val lotteGames = visibleGames.filter { it.involvesTeam(focus) }
                 val swipeModifier = Modifier
                     .weight(1f)
@@ -275,7 +309,7 @@ fun ResultsScreen(
                         onSwipe = { delta -> withSwipeLock { shiftDay(delta) } },
                     )
                 when {
-                    loading && games.isEmpty() -> {
+                    presentation.phase == GameLoadPhase.LOADING && visibleGames.isEmpty() -> {
                         Box(swipeModifier, contentAlignment = Alignment.Center) {
                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                         }
@@ -283,7 +317,11 @@ fun ResultsScreen(
                     visibleGames.isEmpty() -> {
                         Box(swipeModifier) {
                             EmptyRetry(
-                                message = "해당 일자 KBO 경기가 없습니다.",
+                                message = if (presentation.phase == GameLoadPhase.FAILED) {
+                                    "해당 일자 경기를 불러오지 못했습니다."
+                                } else {
+                                    "해당 일자 KBO 경기가 없습니다."
+                                },
                                 onRetry = onRefresh,
                             )
                         }
@@ -293,6 +331,9 @@ fun ResultsScreen(
                             modifier = swipeModifier,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            if (presentation.phase == GameLoadPhase.FAILED) {
+                                item(key = "day-load-failed") { CachedScheduleNote(onRetry = onRefresh) }
+                            }
                             if (lotteGames.size >= 2) {
                                 item {
                                     Text("더블헤더 · ${teamCodeToName(focus)} ${lotteGames.size}경기", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -316,7 +357,11 @@ fun ResultsScreen(
                     month = calendarMonth,
                     selectedDate = selectedDate,
                     monthGames = monthGames,
+                    monthSchedulePhase = monthSchedulePhase,
+                    unverifiedMonthDays = unverifiedMonthDays,
+                    onRetryMonth = onRetryMonth,
                     dayGames = games,
+                    daySchedule = daySchedule,
                     today = today,
                     onSelectDate = onSelectDate,
                     onSelectMonth = onSelectMonth,
@@ -324,7 +369,7 @@ fun ResultsScreen(
                     onSwipeDay = { delta -> withSwipeLock { shiftDay(delta) } },
                     swipeEnabled = !swipeLock,
                     onOpenGame = onOpenGame,
-                    focusTeamCode = resultsTeamCode.ifBlank { LOTTE_TEAM_CODE },
+                    focusTeamCode = resultsTeamCode.ifBlank { myTeamCode.ifBlank { LOTTE_TEAM_CODE } },
                     filterTeamCode = resultsTeamCode,
                 )
             }
@@ -339,18 +384,20 @@ private fun TeamSeasonList(
     monthGames: List<MiniGame>,
     calendarMonth: YearMonth,
     seasonLoading: Boolean,
+    seasonFailed: Boolean,
     loading: Boolean,
     onOpenGame: (String) -> Unit,
     onRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val name = teamCodeToName(teamCode)
-    val teamGames = remember(seasonGames, monthGames, teamCode) {
-        val src = if (seasonGames.isNotEmpty()) seasonGames else monthGames
-        src.filter { it.involvesTeam(teamCode) }
-            .sortedWith(compareByDescending<MiniGame> { it.gameDate }.thenByDescending { it.startTime })
+    val selection = remember(seasonGames, monthGames, teamCode, seasonLoading, seasonFailed) {
+        teamSeasonSelection(seasonGames, monthGames, teamCode, seasonLoading || seasonFailed)
     }
-    val recordScope = recordDisplayScope(teamGames.map { it.gameDate }, seasonGames.isNotEmpty(), calendarMonth)
+    val teamGames = remember(selection) {
+        selection.games.sortedWith(compareByDescending<MiniGame> { it.gameDate }.thenByDescending { it.startTime })
+    }
+    val recordScope = recordDisplayScope(teamGames.map { it.gameDate }, selection.usesSeasonData, calendarMonth)
     val ended = teamGames.filter { it.status == GameStatus.ENDED && !it.isCanceledGame() }
     val wins = ended.count { it.teamWon(teamCode) == true }
     val losses = ended.count { it.teamWon(teamCode) == false }
@@ -373,8 +420,16 @@ private fun TeamSeasonList(
             loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
             }
-            teamGames.isEmpty() -> EmptyRetry(message = "${name} 경기가 없습니다.", onRetry = onRetry)
+            teamGames.isEmpty() -> EmptyRetry(
+                message = if (seasonFailed) "시즌 경기를 불러오지 못했습니다." else "${name} 경기가 없습니다.",
+                onRetry = onRetry,
+            )
             else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (seasonFailed) {
+                    item(key = "season-load-failed") {
+                        CachedScheduleNote(message = "시즌 전체를 확인하지 못해 현재 확보한 일정만 표시합니다.", onRetry = onRetry)
+                    }
+                }
                 grouped.forEach { (date, dayGames) ->
                     item(key = "h-$date") {
                         Text(
@@ -425,37 +480,48 @@ fun EmptyRetry(message: String, onRetry: (() -> Unit)? = null) {
             .padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        Text(
+            message,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center,
+        )
         if (onRetry != null) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "다시 시도",
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-                    .clickable(onClick = onRetry)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 13.sp,
-            )
+            Spacer(Modifier.height(6.dp))
+            TextButton(onClick = onRetry) { Text("다시 시도") }
         }
     }
 }
 
 @Composable
+private fun CachedScheduleNote(
+    message: String = "새 일정을 불러오지 못해 이전에 확인한 경기를 표시합니다.",
+    onRetry: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+        TextButton(onClick = onRetry) { Text("다시 시도") }
+    }
+}
+
+@Composable
 private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
-    Text(
-        label,
-        modifier = Modifier
+    Box(
+        Modifier
             .widthIn(min = 48.dp)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 7.dp),
-        textAlign = TextAlign.Center,
-        color = if (selected) LotteRed else MaterialTheme.colorScheme.onSurfaceVariant,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-        fontSize = 13.sp,
-    )
+            .heightIn(min = 48.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            textAlign = TextAlign.Center,
+            color = if (selected) LotteRed else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            fontSize = 13.sp,
+        )
+    }
 }
 
 @Composable
@@ -481,7 +547,7 @@ private fun DateChip(
             .width(52.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(bg)
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -505,7 +571,11 @@ private fun CalendarMonthView(
     month: YearMonth,
     selectedDate: LocalDate,
     monthGames: List<MiniGame>,
+    monthSchedulePhase: GameLoadPhase,
+    unverifiedMonthDays: Int,
+    onRetryMonth: () -> Unit,
     dayGames: List<MiniGame>,
+    daySchedule: DayScheduleStatus,
     today: LocalDate,
     onSelectDate: (LocalDate) -> Unit,
     onSelectMonth: (YearMonth) -> Unit,
@@ -516,8 +586,8 @@ private fun CalendarMonthView(
     focusTeamCode: String = LOTTE_TEAM_CODE,
     filterTeamCode: String = "",
 ) {
-    val byDate = remember(monthGames) {
-        monthGames.groupBy { it.gameDate.takeIf { d -> d.isNotBlank() } ?: "" }
+    val byDate = remember(monthGames, filterTeamCode) {
+        filterResultGames(monthGames, filterTeamCode).groupBy { it.gameDate }
     }
     val firstDow = month.atDay(1).dayOfWeek.value % 7
     val cells = remember(month) {
@@ -527,9 +597,12 @@ private fun CalendarMonthView(
             while (size % 7 != 0) add(null)
         }
     }
-    val selectedGames = dayGames.ifEmpty {
-        monthGames.filter { it.gameDate == selectedDate.toString() }
-    }
+    val selectedPresentation = daySchedulePresentation(
+        selectedDate,
+        daySchedule,
+        dayGames,
+        calendarFallback = monthGames.filter { it.gameDate == selectedDate.toString() },
+    )
     val weeks = remember(cells) { cells.chunked(7) }
 
     fun shiftMonth(delta: Long) {
@@ -539,100 +612,147 @@ private fun CalendarMonthView(
         onSelectDate(next.atDay(day))
     }
 
-    Column(modifier.fillMaxSize()) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .swipeChangeDay(enabled = swipeEnabled, onSwipe = { delta -> shiftMonth(delta) }),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { shiftMonth(-1) }) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "이전 달")
-                }
-                Text(
-                    month.format(DateTimeFormatter.ofPattern("yyyy년 M월", Locale.KOREAN)),
-                    modifier = Modifier.weight(1f),
-                    textAlign = TextAlign.Center,
-                    fontWeight = FontWeight.Bold,
-                )
-                IconButton(onClick = { shiftMonth(1) }) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "다음 달")
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth()) {
-                listOf("일", "월", "화", "수", "목", "금", "토").forEachIndexed { i, w ->
+    val games = filterResultGames(selectedPresentation.games, filterTeamCode)
+        .distinctBy { it.gameId }
+        .sortedWith(teamFirstComparator(focusTeamCode))
+    val daySwipe = Modifier.fillMaxWidth().swipeChangeDay(enabled = swipeEnabled, onSwipe = onSwipeDay)
+    // Keep every date and the selected day's games reachable even on a short landscape screen.
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 16.dp),
+    ) {
+        item(key = "calendar-grid") {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .swipeChangeDay(enabled = swipeEnabled, onSwipe = { delta -> shiftMonth(delta) }),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { shiftMonth(-1) }) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "이전 달")
+                    }
                     Text(
-                        w,
-                        Modifier.weight(1f),
+                        month.format(DateTimeFormatter.ofPattern("yyyy년 M월", Locale.KOREAN)),
+                        modifier = Modifier.weight(1f),
                         textAlign = TextAlign.Center,
-                        fontSize = 11.sp,
-                        color = when (i) {
-                            0 -> LoseRed
-                            6 -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
                         fontWeight = FontWeight.Bold,
                     )
+                    IconButton(onClick = { shiftMonth(1) }) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "다음 달")
+                    }
                 }
-            }
-            Spacer(Modifier.height(4.dp))
-            weeks.forEach { week ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    week.forEach { date ->
-                        CalendarDayCell(
-                            date = date,
-                            cellGames = date?.let { byDate[it.toString()].orEmpty() }.orEmpty(),
-                            selectedDate = selectedDate,
-                            today = today,
-                            onSelectDate = onSelectDate,
-                            focusTeamCode = focusTeamCode,
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    listOf("일", "월", "화", "수", "목", "금", "토").forEachIndexed { i, w ->
+                        Text(
+                            w,
+                            Modifier.weight(1f),
+                            textAlign = TextAlign.Center,
+                            fontSize = 11.sp,
+                            color = when (i) {
+                                0 -> LoseRed
+                                6 -> MaterialTheme.colorScheme.primary
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
-                Spacer(Modifier.height(3.dp))
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("승", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(WinGreen))
-                Text("패", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(LoseRed))
-                Text("무", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(LotteGold))
-                Text("·", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("홈", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CalHomeBlue)
-                Text("원정", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CalAwayRed)
-                Text("= 예정·진행", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            selectedDate.format(DateTimeFormatter.ofPattern("M월 d일 경기", Locale.KOREAN)),
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp,
-        )
-        Spacer(Modifier.height(8.dp))
-        val games = selectedGames
-            .distinctBy { it.gameId }
-            .filter { filterTeamCode.isBlank() || it.involvesTeam(filterTeamCode) }
-            .sortedWith(teamFirstComparator(focusTeamCode))
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .swipeChangeDay(enabled = swipeEnabled, onSwipe = onSwipeDay),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            if (games.isEmpty()) {
-                item { EmptyRetry(message = "경기가 없습니다.", onRetry = onRetry) }
-            } else {
-                items(games, key = { it.gameId }) { g ->
-                    ResultGameCard(g, focusTeamCode = focusTeamCode, onOpen = { onOpenGame(g.gameId) })
+                Spacer(Modifier.height(4.dp))
+                weeks.forEach { week ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        week.forEach { date ->
+                            CalendarDayCell(
+                                date = date,
+                                cellGames = date?.let { byDate[it.toString()].orEmpty() }.orEmpty(),
+                                selectedDate = selectedDate,
+                                today = today,
+                                onSelectDate = onSelectDate,
+                                focusTeamCode = focusTeamCode,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(3.dp))
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("승", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(WinGreen))
+                    Text("패", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(LoseRed))
+                    Text("무", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(LotteGold))
+                    Text("·", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("홈", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CalHomeBlue)
+                    Text("원정", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = CalAwayRed)
+                    Text("= 예정·진행", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            item { Spacer(Modifier.height(16.dp)) }
+        }
+        val monthMessage = when {
+            monthSchedulePhase == GameLoadPhase.LOADING -> "월간 일정 확인 중"
+            monthSchedulePhase == GameLoadPhase.FAILED -> "월간 일정을 확인하지 못했어요."
+            unverifiedMonthDays > 0 -> "이 달의 ${unverifiedMonthDays}일 일정은 아직 확인하지 못했어요."
+            else -> null
+        }
+        if (monthMessage != null) {
+            item(key = "calendar-month-coverage") {
+                Text(monthMessage, Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            }
+            if (monthSchedulePhase != GameLoadPhase.LOADING) {
+                item(key = "calendar-month-retry") {
+                    TextButton(onClick = onRetryMonth) { Text("월간 일정 다시 불러오기") }
+                }
+            }
+        }
+        item(key = "calendar-agenda-title") {
+            Text(
+                selectedDate.format(DateTimeFormatter.ofPattern("M월 d일 경기", Locale.KOREAN)),
+                modifier = daySwipe,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+            )
+        }
+        if (games.isEmpty()) {
+            item(key = "calendar-agenda-state") {
+                Box(daySwipe) {
+                    if (selectedPresentation.phase == GameLoadPhase.LOADING) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                        }
+                    } else {
+                        Text(
+                            if (selectedPresentation.phase == GameLoadPhase.FAILED) {
+                                "해당 일자 경기를 불러오지 못했습니다."
+                            } else {
+                                calendarNoGamesMessage(filterTeamCode)
+                            },
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+            if (selectedPresentation.phase != GameLoadPhase.LOADING) {
+                item(key = "calendar-agenda-retry") {
+                    Box(daySwipe, contentAlignment = Alignment.Center) {
+                        TextButton(onClick = onRetry) { Text("다시 시도") }
+                    }
+                }
+            }
+        } else {
+            if (selectedPresentation.phase == GameLoadPhase.FAILED) {
+                item(key = "calendar-day-load-failed") {
+                    Box(daySwipe) { CachedScheduleNote(onRetry = onRetry) }
+                }
+            }
+            items(games, key = { "game:" + it.gameId }) { g ->
+                Box(daySwipe) { ResultGameCard(g, focusTeamCode = focusTeamCode, onOpen = { onOpenGame(g.gameId) }) }
+            }
         }
     }
 }
@@ -713,7 +833,7 @@ private fun RowScope.CalendarDayCell(
                     .clip(RoundedCornerShape(8.dp))
                     .border(borderWidth, border, RoundedCornerShape(8.dp))
                     .background(cellBg)
-                    .clickable { onSelectDate(date) }
+                    .selectable(selected = date == selectedDate, role = Role.RadioButton) { onSelectDate(date) }
                     .padding(horizontal = 2.dp, vertical = 3.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -757,6 +877,7 @@ private fun RowScope.CalendarDayCell(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ResultGameCard(
     g: MiniGame,
@@ -771,7 +892,7 @@ private fun ResultGameCard(
     Row(
         Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .clickable(role = Role.Button, onClick = onOpen)
             .padding(vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -781,6 +902,9 @@ private fun ResultGameCard(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         g.awayName,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         fontWeight = if (g.awayTeamCode.equals(focusTeamCode, true) || g.awayName.contains(focusName)) {
                             FontWeight.Bold
                         } else {
@@ -792,6 +916,9 @@ private fun ResultGameCard(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         g.homeName,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                         fontWeight = if (g.homeTeamCode.equals(focusTeamCode, true) || g.homeName.contains(focusName)) {
                             FontWeight.Bold
                         } else {
@@ -802,7 +929,10 @@ private fun ResultGameCard(
                     TeamLogo(g.homeLogoUrl, size = 22)
                 }
                 Spacer(Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     if (teamHome != null) {
                         StatusPill(
                             if (teamHome) "홈" else "원정",
@@ -880,8 +1010,8 @@ private fun StatusPill(text: String, color: Color) {
         color = readableText(color),
         fontSize = 11.sp,
         fontWeight = FontWeight.Bold,
-        maxLines = 1,
-        softWrap = false,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 

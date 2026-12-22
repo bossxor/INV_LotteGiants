@@ -26,7 +26,8 @@ fun resolveStadiumCoord(stadium: String, fallbackName: String = "사직"): Stadi
     val fb = fallbackName.trim().ifBlank { "사직" }
     val fallback = STADIUMS.firstOrNull { fb.contains(it.name) || it.name.contains(fb) }
         ?: StadiumCoord("사직", 35.1941, 129.0616)
-    return if (key.isBlank()) fallback else StadiumCoord(key, fallback.lat, fallback.lon)
+    check(key.isBlank()) { "좌표를 확인하지 못한 구장: $key" }
+    return fallback
 }
 
 fun weatherSummaryKo(code: Int): String = when (code) {
@@ -45,3 +46,8 @@ fun weatherSummaryKo(code: Int): String = when (code) {
     96, 99 -> "뇌우·우박"
     else -> "보통"
 }
+
+
+/** Optional enrichments must not make the whole scorecard fail for an unfamiliar venue. */
+internal fun knownStadiumName(stadium: String, fallbackName: String = "사직"): String? =
+    runCatching { resolveStadiumCoord(stadium, fallbackName).name }.getOrNull()

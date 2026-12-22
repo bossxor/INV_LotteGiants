@@ -6,6 +6,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 
+/** Retained display data is not a successful refresh and must not renew freshness. */
+internal class StaleLiveSnapshot(val snapshot: LiveSnapshot, cause: Throwable? = null) :
+    IllegalStateException("최신 경기 정보를 불러오지 못했습니다.", cause)
+
 internal enum class SnapshotKind { FULL, LIVE }
 internal data class SnapshotIdentity(val team: String, val preferredGame: String, val day: String)
 private data class SnapshotRequest(val identity: SnapshotIdentity, val kind: SnapshotKind, val generation: Long)
@@ -52,7 +56,14 @@ internal class SnapshotCoordinator(
         return flight.run(request) {
             if (!force) fresh(kind, ttlMs)?.let { return@run it }
             val revision = sequence.incrementAndGet()
-            val value = fetch()
+            val value = try { fetch() }
+            catch (offline: StaleLiveSnapshot) {
+                publishLock.withLock {
+                    if (generation.get() != request.generation || identity() != request.identity ||
+                        offline.snapshot.myTeamCode != request.identity.team) throw CancellationException("조회 대상 변경")
+                }
+                throw offline
+            }
             publishLock.withLock {
                 if (generation.get() != request.generation || identity() != request.identity ||
                     value.myTeamCode != request.identity.team) throw CancellationException("조회 대상 변경")

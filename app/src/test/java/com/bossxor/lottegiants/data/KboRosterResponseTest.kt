@@ -23,6 +23,14 @@ class KboRosterResponseTest {
             KboRosterParser.parseConfirmed(KboRosterResponse("{}", empty, "100"))
         }
     }
+    @Test fun nonEmptyMalformedRowsCannotBecomeConfirmedEmpty() {
+        listOf("""{"rows":[{}]}""", """{"rows":[{"row":["27"]}]}""",
+            """{"rows":[{"row":["27"," "]}]}""").forEach { malformed ->
+            assertThrows(IllegalStateException::class.java) {
+                KboRosterParser.parseConfirmed(KboRosterResponse(malformed, empty, "100"))
+            }
+        }
+    }
     @Test fun actualRowShapePreservesRegisteredPlayer() {
         val table = """{"rows":[{"row":[{"Text":"24"},{"Text":"김태혁"},{"Text":"투수"},{"Text":"우투우타"}]}]}"""
         assertEquals("김태혁", KboRosterParser.parseConfirmed(KboRosterResponse(table, empty, "100")).first.single().name)

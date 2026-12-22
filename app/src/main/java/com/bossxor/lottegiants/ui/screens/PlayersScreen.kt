@@ -1,6 +1,9 @@
 package com.bossxor.lottegiants.ui.screens
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +19,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,14 +36,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 import com.bossxor.lottegiants.domain.EntryPlayer
 import com.bossxor.lottegiants.domain.FavoritePlayer
 import com.bossxor.lottegiants.domain.KBO_TEAMS
@@ -65,11 +73,14 @@ fun PlayersScreen(
     onRefresh: () -> Unit,
     onAppear: () -> Unit = {},
     onRemoveFavorite: (String) -> Unit,
-    onOpenPlayerSearch: () -> Unit,
     onFavoriteClick: (FavoritePlayer) -> Unit = {},
     onJerseyClick: (EntryPlayer) -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf("") }
+    var focusSearch by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    val searchFocus = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
     val focusTeam = playersTeamCode.ifBlank { myTeamCode }
 
     LaunchedEffect(Unit) { onAppear() }
@@ -78,13 +89,7 @@ fun PlayersScreen(
     }
 
     val filtered = remember(jerseyPlayers, query) {
-        val q = query.trim()
-        if (q.isEmpty()) jerseyPlayers
-        else jerseyPlayers.filter {
-            it.name.contains(q, ignoreCase = true) ||
-                it.backNumber.contains(q) ||
-                it.position.contains(q, ignoreCase = true)
-        }
+        filterRosterPlayers(jerseyPlayers, query)
     }
 
     PullToRefreshBox(
@@ -94,6 +99,7 @@ fun PlayersScreen(
     ) {
         LazyColumn(
             Modifier.fillMaxSize(),
+            state = listState,
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(0.dp),
         ) {
@@ -111,7 +117,10 @@ fun PlayersScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Button(
-                    onClick = onOpenPlayerSearch,
+                    onClick = {
+                        focusSearch = true
+                        scope.launch { listState.scrollToItem(1) }
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -149,7 +158,8 @@ fun PlayersScreen(
                                         fontSize = 15.sp,
                                     )
                                     Text(
-                                        favoriteSeasonLine(stats, fav.team),
+                                        // Saved favorite teams describe where the player was when added, not current affiliation.
+                                        favoriteSeasonLine(stats, team = ""),
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -176,6 +186,8 @@ fun PlayersScreen(
                         }
                     }
                 }
+            }
+            item {
                 Spacer(Modifier.height(22.dp))
                 Text("등번호 일람", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
@@ -184,7 +196,10 @@ fun PlayersScreen(
                     fontSize = 12.sp,
                 )
                 Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(
+                    modifier = Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     items(KBO_TEAMS, key = { it.code }) { team ->
                         PlayersModeChip(team.shortName, focusTeam == team.code) {
                             onSelectTeam(team.code)
@@ -192,18 +207,24 @@ fun PlayersScreen(
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                LaunchedEffect(focusSearch) {
+                    if (focusSearch) {
+                        searchFocus.requestFocus()
+                        focusSearch = false
+                    }
+                }
                 OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().focusRequester(searchFocus),
                     singleLine = true,
-                    placeholder = { Text("이름 · 등번호 · 포지션") },
+                    placeholder = { Text("이름 · 등번호(예: #00) · 포지션") },
                     shape = RoundedCornerShape(12.dp),
                 )
                 Spacer(Modifier.height(10.dp))
             }
 
-            if (loading && filtered.isEmpty()) {
+            if (loading && jerseyPlayers.isEmpty()) {
                 item {
                     Box(Modifier.fillMaxWidth().padding(vertical = 32.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(color = LotteRed)
@@ -212,7 +233,7 @@ fun PlayersScreen(
             } else if (filtered.isEmpty()) {
                 item {
                     Text(
-                        "선수 목록이 없습니다. 당겨서 새로고침해 보세요.",
+                        rosterEmptyDescription(jerseyPlayers.isNotEmpty()),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(vertical = 16.dp),
@@ -270,7 +291,7 @@ private fun PlayersModeChip(label: String, selected: Boolean, onClick: () -> Uni
         modifier = Modifier
             .widthIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         textAlign = TextAlign.Center,
         color = if (selected) LotteRed else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -286,14 +307,14 @@ private fun favoriteSeasonLine(detail: PlayerDetail?, team: String): String {
     val stats = if (detail.isPitcher) {
         buildString {
             append("ERA ${detail.pitcherEra.ifBlank { "-" }}")
-            append(" · ${detail.pitcherWins}승 ${detail.pitcherLosses}패")
-            if (detail.pitcherSo > 0) append(" · SO ${detail.pitcherSo}")
+            if (detail.pitcherWins != null && detail.pitcherLosses != null) append(" · ${detail.pitcherWins}승 ${detail.pitcherLosses}패")
+            if (detail.pitcherSo != null) append(" · SO ${detail.pitcherSo}")
         }
     } else {
         buildString {
             append("타율 ${detail.seasonAvg.ifBlank { "-" }}")
-            append(" · ${detail.seasonHr}홈런")
-            append(" · ${detail.seasonRbi}타점")
+            detail.seasonHr?.let { append(" · ${it}홈런") }
+            detail.seasonRbi?.let { append(" · ${it}타점") }
         }
     }
     return if (team.isNotBlank()) "$team · $stats" else stats

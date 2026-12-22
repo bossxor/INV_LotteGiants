@@ -51,13 +51,20 @@ object KboPlayerSearchParser {
     private val rowRe = Regex(
         """(?is)<tr>\s*<td[^>]*>\s*([^<]*?)\s*</td>\s*<td[^>]*>\s*<a[^>]+playerId=(\d+)[^>]*>([^<]+)</a>\s*</td>\s*<td[^>]*>\s*([^<]*?)\s*</td>\s*<td[^>]*>\s*([^<]*?)\s*</td>""",
     )
-    /** KBO 페이저는 btnNext가 없고 btnNo1, btnNo2… 숫자 버튼이다. ($는 정규식에서 이스케이프) */
-    private val pageBtnRe = Regex(
-        """ucPager\${'$'}btnNo(\d+)""",
-    )
-    private val pageBtnOnRe = Regex(
-        """id="[^"]*ucPager_btnNo(\d+)"[^>]*class="[^"]*\bon\b""",
-    )
+    private val pagerAnchor = Regex("""<a\b([^>]*)>(.*?)</a\s*>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+    private val pagerSlot = Regex("""ucPager\${'$'}btnNo(\d+)\b""")
+    private val activeClass = Regex("""\bclass\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+    private val inlineTag = Regex("""<[^>]+>""")
+    private data class PageLink(val page: Int, val slot: Int?, val active: Boolean)
+
+    private fun pageLinks(html: String) = pagerAnchor.findAll(html).mapNotNull { anchor ->
+        val attrs = anchor.groupValues[1]
+        val slot = pagerSlot.find(attrs)?.groupValues?.get(1)?.toIntOrNull()
+        if (slot == null && !attrs.contains("ucPager_btnNo")) return@mapNotNull null
+        val page = inlineTag.replace(anchor.groupValues[2], "").trim().toIntOrNull() ?: return@mapNotNull null
+        val active = activeClass.find(attrs)?.groupValues?.get(1)?.split(Regex("""\s+"""))?.contains("on") == true
+        PageLink(page, slot, active)
+    }
 
     fun fetchTeamPlayers(teamCode: String, maxPages: Int = 40): List<EntryPlayer> {
         val code = teamCode.ifBlank { LOTTE_TEAM_CODE }.uppercase()
@@ -76,7 +83,7 @@ object KboPlayerSearchParser {
                 hfPage = fields["cphContents_cphContents_cphContents_hfPage"]
                     ?: fields["__hfPage"].orEmpty(),
             )
-            val pagePlayers = parsePlayers(html)
+            val pagePlayers = parsePlayers(html, code)
             if (pagePlayers.isEmpty()) break
             var added = 0
             for (p in pagePlayers) {
@@ -84,8 +91,8 @@ object KboPlayerSearchParser {
                 if (out.putIfAbsent(key, p) == null) added++
             }
             val current = currentPage(html)
-            if (current != null) visitedPages.add(current)
-            if (pageIdx > 0 && added == 0) break
+            if (current != null && !visitedPages.add(current)) break
+            if (current == null && pageIdx > 0 && added == 0) break
             val nextPage = nextPageNumber(html, visitedPages)
             if (nextPage != null) {
                 eventTarget = "${PAGER_PREFIX}btnNo$nextPage"
@@ -109,41 +116,46 @@ object KboPlayerSearchParser {
     }
 
     /**
-     * 선수조회(구단 전체) 기준으로 등록현황을 합친다. 등록현황엔 선수코드가 없어 키로 합치면 1군이 중복된다.
-     * 선수조회가 비면 등록현황 그대로. 이름이 하나뿐인 경우에만 빈 등번호를 채운다(동명이인 오부착 방지).
+     * 전체 명단을 기준으로 한다. 등록현황의 이름만 같아서는 다른 동명이인일 수 있다.
+     * 번호 보완에는 동일 공식 선수 코드와 이름이 확인된 단일 행만 쓴다.
      */
     fun mergeWithRegister(search: List<EntryPlayer>, register: List<EntryPlayer>): List<EntryPlayer> {
         if (search.isEmpty()) return register
-        val regByName = register.groupBy { it.name }
-        val searchNameCount = search.groupingBy { it.name }.eachCount()
-        return search.map { p ->
-            if (p.backNumber.isNotBlank() || searchNameCount[p.name] != 1) return@map p
-            val back = regByName[p.name]?.singleOrNull()?.backNumber.orEmpty()
-            if (back.isBlank()) p else p.copy(backNumber = back)
+        val registrationByCode = register.filter { it.playerCode.isNotBlank() }.groupBy { it.playerCode }
+        return search.map { player ->
+            if (player.backNumber.isNotBlank() || player.playerCode.isBlank()) return@map player
+            val approved = registrationByCode[player.playerCode]?.singleOrNull()
+                ?.takeIf { it.name == player.name }
+            val number = printedJersey(approved?.backNumber)
+            if (number.isBlank()) player else player.copy(backNumber = number)
         }
     }
 
-    /** 화면에 보이는 btnNo 중 아직 안 본 가장 작은 페이지. */
+    /** btnNo 슬롯은 페이지 묶음마다 재사용된다. 방문 여부는 표시 페이지, POST 대상은 슬롯으로 결정한다. */
     internal fun nextPageNumber(html: String, visited: Set<Int>): Int? {
-        val available = pageBtnRe.findAll(html).mapNotNull { it.groupValues[1].toIntOrNull() }.toSortedSet()
-        if (available.isEmpty()) return null
-        return available.firstOrNull { it !in visited }
+        val links = pageLinks(html).toList()
+        val active = links.singleOrNull { it.active }
+        val absolute = hiddenPage(html)
+        // 일부 응답은 6~10쪽에도 1~5를 표시한다. 활성 항목을 기준으로 같은 묶음만 보정한다.
+        val relativeLabels = links.any { it.slot != null } && links.all { it.slot == null || it.page == it.slot }
+        val offset = if (relativeLabels && active != null && absolute != null && absolute > active.page) {
+            absolute - active.page
+        } else 0
+        return links.filter { it.slot != null && !it.active && (it.page + offset) !in visited }
+            .minByOrNull { it.page }?.slot
     }
 
-    /** hfPage가 진실. btnNo class=on 은 6페이지 이상에서 어긋날 수 있다. */
-    internal fun currentPage(html: String): Int? {
-        hiddenFields(html)["cphContents_cphContents_cphContents_hfPage"]?.toIntOrNull()?.let { return it }
-        return pageBtnOnRe.find(html)?.groupValues?.getOrNull(1)?.toIntOrNull()
-    }
+    private fun hiddenPage(html: String): Int? =
+        hiddenFields(html)["cphContents_cphContents_cphContents_hfPage"]?.toIntOrNull()
 
-    fun parsePlayers(html: String): List<EntryPlayer> =
+    internal fun currentPage(html: String): Int? = hiddenPage(html) ?: pageLinks(html).firstOrNull { it.active }?.page
+
+    fun parsePlayers(html: String, expectedTeam: String? = null): List<EntryPlayer> =
         rowRe.findAll(html).mapNotNull { m ->
-            val rawBack = m.groupValues[1].trim()
-            val back = when {
-                rawBack.isBlank() || rawBack == "-" || rawBack == "." -> ""
-                rawBack.all { it.isDigit() } -> rawBack.trimStart('0').ifBlank { "0" }
-                else -> rawBack
-            }
+            // A server-side reset may return an all-team page despite our posted filter.
+            if (expectedTeam != null && (rosterTeamCode(expectedTeam).isEmpty() ||
+                    rosterTeamCode(m.groupValues[4]) != rosterTeamCode(expectedTeam))) return@mapNotNull null
+            val back = printedJersey(m.groupValues[1])
             val code = m.groupValues[2].trim()
             val name = m.groupValues[3].trim()
             val position = m.groupValues[5].trim()

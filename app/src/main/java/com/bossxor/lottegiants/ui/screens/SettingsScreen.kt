@@ -13,16 +13,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -46,9 +50,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -63,13 +71,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
+import androidx.activity.compose.LocalActivity
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.bossxor.lottegiants.BuildConfig
 import com.bossxor.lottegiants.data.GiantsRepository
-import com.bossxor.lottegiants.data.InstallResult
 import com.bossxor.lottegiants.data.NotificationType
 import com.bossxor.lottegiants.data.TeamSwitcher
-import com.bossxor.lottegiants.data.UpdateCheckResult
-import com.bossxor.lottegiants.data.UpdateChecker
 import com.bossxor.lottegiants.data.descriptionFor
 import com.bossxor.lottegiants.domain.AlertPreset
 import com.bossxor.lottegiants.domain.KBO_TEAMS
@@ -102,16 +110,29 @@ import kotlinx.coroutines.withContext
 private const val MAX_SETTINGS_BACKUP_BYTES = 2 * 1024 * 1024
 private class SettingsBackupTooLarge : java.io.IOException()
 
+/** Keep the decoded backup out of the saved-state Bundle; backups may be up to 2 MiB. */
+internal class SettingsRestorePreviewState : ViewModel() {
+    var pendingRestore by mutableStateOf<com.bossxor.lottegiants.data.UserSettingsBackupPreview?>(null)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     themeMode: ThemeMode,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onCheckUpdate: (() -> Unit)? = null,
+    checkingUpdate: Boolean = false,
 ) {
     val context = LocalContext.current
     val store = GiantsRepository.get(context).store
     val scope = rememberCoroutineScope()
-    var checkingUpdate by remember { mutableStateOf(false) }
-    var updateStatus by remember { mutableStateOf<String?>(null) }
+    val activity = LocalActivity.current
+    val restorePreview = viewModel<SettingsRestorePreviewState>()
+    DisposableEffect(activity, restorePreview) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true) restorePreview.pendingRestore = null
+        }
+    }
 
     Column(
         Modifier
@@ -125,6 +146,7 @@ fun SettingsScreen(
         var pickTeam by remember { mutableStateOf(false) }
         var confirmTeam by remember { mutableStateOf<String?>(null) }
         var switchingTeam by remember { mutableStateOf(false) }
+        var teamChangeError by remember { mutableStateOf<String?>(null) }
 
         Spacer(Modifier.height(20.dp))
         Text("내 팀", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -155,14 +177,22 @@ fun SettingsScreen(
                 onDismissRequest = { pickTeam = false },
                 title = { Text("내 팀", fontWeight = FontWeight.Bold) },
                 text = {
-                    Column {
+                    Column(
+                        Modifier
+                            .verticalScroll(rememberScrollState())
+                            .selectableGroup(),
+                    ) {
                         KBO_TEAMS.forEach { team ->
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .clickable {
+                                    .heightIn(min = 48.dp)
+                                    .selectable(selected = team.code == myTeam, role = Role.RadioButton) {
                                         pickTeam = false
-                                        if (team.code != myTeam) confirmTeam = team.code
+                                        if (team.code != myTeam) {
+                                            teamChangeError = null
+                                            confirmTeam = team.code
+                                        }
                                     }
                                     .padding(vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -171,6 +201,7 @@ fun SettingsScreen(
                                 Spacer(Modifier.width(10.dp))
                                 Text(
                                     teamFullName(team.code),
+                                    modifier = Modifier.weight(1f),
                                     fontWeight = if (team.code == myTeam) FontWeight.Bold else FontWeight.Normal,
                                 )
                             }
@@ -187,11 +218,14 @@ fun SettingsScreen(
                 onDismissRequest = { if (!switchingTeam) confirmTeam = null },
                 title = { Text("팀을 바꿀까요?", fontWeight = FontWeight.Bold) },
                 text = {
-                    Text(
-                        "${teamFullName(code)}로 바꿉니다.\n" +
-                            "스냅샷·알림·위젯·홈 아이콘이 이 팀을 따라갑니다.\n" +
-                            "즐겨찾기 선수는 그대로 두므로, 다른 팀 선수가 남아 있을 수 있습니다.",
-                    )
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Text(
+                            "${teamFullName(code)}로 바꿉니다.\n" +
+                                "스냅샷·알림·위젯·홈 아이콘이 이 팀을 따라갑니다.\n" +
+                                "즐겨찾기 선수는 그대로 두므로, 다른 팀 선수가 남아 있을 수 있습니다.",
+                        )
+                        teamChangeError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                    }
                 },
                 confirmButton = {
                     TextButton(
@@ -199,9 +233,21 @@ fun SettingsScreen(
                         onClick = {
                             switchingTeam = true
                             scope.launch {
-                                runCatching { TeamSwitcher.switchTeam(context, code) }
-                                switchingTeam = false
-                                confirmTeam = null
+                                try {
+                                    teamChangeError = null
+                                    TeamSwitcher.switchTeam(context, code)
+                                    confirmTeam = null
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    teamChangeError = if (store.myTeamCode() == code) {
+                                        "팀은 변경됐지만 갱신하지 못했습니다. 다시 시도해 주세요."
+                                    } else {
+                                        "팀 변경을 저장하지 못했습니다. 다시 시도해 주세요."
+                                    }
+                                } finally {
+                                    switchingTeam = false
+                                }
                             }
                         },
                     ) { Text(if (switchingTeam) "변경 중…" else "변경") }
@@ -312,7 +358,7 @@ fun SettingsScreen(
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AlertPreset.entries.forEach { preset ->
-                        ModeChip(preset.label, false) {
+                        ModeChip(preset.label, null) {
                             scope.launch { store.applyAlertPreset(preset) }
                         }
                     }
@@ -465,7 +511,29 @@ fun SettingsScreen(
         Spacer(Modifier.height(8.dp))
         val liveEnabled by store.liveScoreEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
         val liveMode by store.liveDisplayModeFlow.collectAsStateWithLifecycle(initialValue = LiveDisplayMode.FULL)
-        val notifEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+        var resharingLive by remember { mutableStateOf(false) }
+        val notificationLifecycle = LocalLifecycleOwner.current.lifecycle
+        var notifEnabled by remember(context) {
+            mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled())
+        }
+        fun exactAlarmAllowed(): Boolean = Build.VERSION.SDK_INT < 31 ||
+            context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+        var exactOk by remember(context) { mutableStateOf(exactAlarmAllowed()) }
+        val showNowBarStatus = liveMode == LiveDisplayMode.LOCK_NOW
+        var nowBarStatus by remember(context, showNowBarStatus) {
+            mutableStateOf(if (showNowBarStatus) NotificationHelper.nowBarStatus(context) else null)
+        }
+        DisposableEffect(notificationLifecycle, context, showNowBarStatus) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) {
+                    notifEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                    exactOk = exactAlarmAllowed()
+                    if (showNowBarStatus) nowBarStatus = NotificationHelper.nowBarStatus(context)
+                }
+            }
+            notificationLifecycle.addObserver(observer)
+            onDispose { notificationLifecycle.removeObserver(observer) }
+        }
         SectionCard {
             Column {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -531,9 +599,8 @@ fun SettingsScreen(
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (liveMode == LiveDisplayMode.LOCK_NOW) {
+                nowBarStatus?.let { nowBar ->
                     Spacer(Modifier.height(8.dp))
-                    val nowBar = remember { NotificationHelper.nowBarStatus(context) }
                     Text(
                         NotificationHelper.nowBarStatusLabel(nowBar),
                         fontSize = 11.sp,
@@ -543,9 +610,9 @@ fun SettingsScreen(
                     Text("미리보기 (잠시 뒤 실제 알림으로 돌아갑니다)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ModeChip("경기 전", false) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.BEFORE) } }
-                        ModeChip("경기 중", false) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.LIVE) } }
-                        ModeChip("경기 후", false) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.ENDED) } }
+                        ModeChip("경기 전", null) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.BEFORE) } }
+                        ModeChip("경기 중", null) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.LIVE) } }
+                        ModeChip("경기 후", null) { scope.launch { NowBarPreview.post(context, NowBarPreview.State.ENDED) } }
                     }
                     if (nowBar.apiOk && !nowBar.canPost) {
                         Spacer(Modifier.height(6.dp))
@@ -570,37 +637,58 @@ fun SettingsScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(8.dp))
-                LIVE_LEAD_MINUTE_OPTIONS.chunked(4).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        row.forEach { mins ->
-                            ModeChip(liveLeadChipLabel(mins), liveLead == mins) {
-                                scope.launch {
-                                    store.setLiveLeadMinutes(mins)
-                                    if (store.isLiveScoreEnabled()) {
-                                NotificationHelper.refreshLiveNotificationIfNeeded(context)
-                            }
+                FlowRow(
+                    modifier = Modifier.selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    LIVE_LEAD_MINUTE_OPTIONS.forEach { mins ->
+                        ModeChip(
+                            label = liveLeadChipLabel(mins),
+                            selected = liveLead == mins,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            scope.launch {
+                                store.setLiveLeadMinutes(mins)
+                                if (store.isLiveScoreEnabled()) {
+                                    NotificationHelper.refreshLiveNotificationIfNeeded(context)
                                 }
                             }
                         }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
+                val canReshow = alertsMaster && liveEnabled && notifEnabled
                 Button(
+                    enabled = canReshow && !resharingLive,
                     onClick = {
+                        if (!canReshow || resharingLive) return@Button
+                        resharingLive = true
                         scope.launch {
-                            val ok = LiveScoreService.reshow(context)
-                            Toast.makeText(
-                                context,
-                                if (ok) "실시간 스코어 알림을 표시했습니다" else "표시할 경기가 없습니다",
-                                Toast.LENGTH_SHORT,
-                            ).show()
+                            try {
+                                val message = when (LiveScoreService.reshow(context)) {
+                                    LiveScoreService.ReshowResult.DISPLAYED -> "실시간 스코어 알림을 표시했습니다"
+                                    LiveScoreService.ReshowResult.DISABLED -> "알림 설정을 켠 뒤 다시 시도해 주세요."
+                                    LiveScoreService.ReshowResult.NO_GAME -> "표시할 경기가 없습니다"
+                                    LiveScoreService.ReshowResult.FAILED -> "알림을 표시하지 못했습니다. 다시 시도해 주세요."
+                                }
+                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                            } finally {
+                                resharingLive = false
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("실시간 스코어 알림 다시 표시", fontWeight = FontWeight.Bold)
+                    Text(
+                        if (resharingLive) "실시간 스코어 알림 확인 중…" else "실시간 스코어 알림 다시 표시",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                if (!canReshow) {
+                    Text("전체 알림, 실시간 스코어, 시스템 알림을 모두 켜야 사용할 수 있습니다.")
                 }
                 if (!notifEnabled) {
                     Spacer(Modifier.height(10.dp))
@@ -617,7 +705,13 @@ fun SettingsScreen(
                                     data = Uri.parse("package:${context.packageName}")
                                 }
                             }
-                            context.startActivity(intent)
+                            try {
+                                context.startActivity(intent)
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                Toast.makeText(context, "설정을 열 수 없습니다. 기기 설정에서 집관 앱의 알림을 켜 주세요.", Toast.LENGTH_LONG).show()
+                            } catch (_: SecurityException) {
+                                Toast.makeText(context, "설정을 열 수 없습니다. 기기 설정에서 집관 앱의 알림을 켜 주세요.", Toast.LENGTH_LONG).show()
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
@@ -626,8 +720,7 @@ fun SettingsScreen(
                     }
                 }
                 if (Build.VERSION.SDK_INT >= 31) {
-                    val am = context.getSystemService(AlarmManager::class.java)
-                    if (am != null && !am.canScheduleExactAlarms()) {
+                    if (!exactOk) {
                         Spacer(Modifier.height(10.dp))
                         Text("정확한 경기 시작 알람이 꺼져 있습니다.", color = LoseRed, fontSize = 12.sp)
                         Spacer(Modifier.height(6.dp))
@@ -658,7 +751,7 @@ fun SettingsScreen(
         LaunchedEffect(widgetOpacity) { opacitySlide = widgetOpacity.toFloat() }
         SectionCard {
             Column {
-                Text("배경 투명도  ${opacitySlide.toInt()}%", fontWeight = FontWeight.SemiBold)
+                Text("배경 불투명도  ${opacitySlide.toInt()}%", fontWeight = FontWeight.SemiBold)
                 Slider(
                     value = opacitySlide,
                     onValueChange = { opacitySlide = it },
@@ -692,7 +785,6 @@ fun SettingsScreen(
         Spacer(Modifier.height(24.dp))
         Text("설정 백업", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        var pendingRestore by remember { mutableStateOf<com.bossxor.lottegiants.data.UserSettingsBackupPreview?>(null) }
         var backupBusy by remember { mutableStateOf(false) }
         val exportLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/json"),
@@ -754,7 +846,7 @@ fun SettingsScreen(
                         Toast.makeText(context, "선택한 파일을 읽을 수 없습니다. 파일 위치와 접근 권한을 확인해 주세요.", Toast.LENGTH_LONG).show()
                         return@launch
                     }
-                    pendingRestore = store.previewUserSettings(raw)
+                    restorePreview.pendingRestore = store.previewUserSettings(raw)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Exception) {
@@ -764,15 +856,20 @@ fun SettingsScreen(
                 }
             }
         }
-        pendingRestore?.let { preview ->
+        restorePreview.pendingRestore?.let { preview ->
             AlertDialog(
-                onDismissRequest = { pendingRestore = null },
+                onDismissRequest = { restorePreview.pendingRestore = null },
                 title = { Text("현재 설정을 백업 내용으로 바꿀까요?") },
-                text = { Text("내 팀: ${preview.myTeam} · 즐겨찾기 ${preview.favoriteCount}개\n알림, 테마, 위젯 설정도 선택한 백업의 내용으로 바뀝니다.") },
-                dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("취소") } },
+                text = {
+                    Text(
+                        "내 팀: ${preview.myTeam} · 즐겨찾기 ${preview.favoriteCount}개\n알림, 테마, 위젯 설정도 선택한 백업의 내용으로 바뀝니다.",
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                    )
+                },
+                dismissButton = { TextButton(onClick = { restorePreview.pendingRestore = null }) { Text("취소") } },
                 confirmButton = {
                     TextButton(onClick = {
-                        pendingRestore = null
+                        restorePreview.pendingRestore = null
                         if (backupBusy) return@TextButton
                         backupBusy = true
                         scope.launch {
@@ -883,10 +980,6 @@ fun SettingsScreen(
         SectionCard {
             Column {
                 var lastCrash by remember { mutableStateOf(CrashGuard.lastCrashSummary(context)) }
-                val exactOk = remember {
-                    if (Build.VERSION.SDK_INT < 31) true
-                    else context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
-                }
                 Text(
                     "최근 크래시",
                     fontSize = 12.sp,
@@ -945,67 +1038,8 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(12.dp))
                 Button(
-                    onClick = {
-                        scope.launch {
-                            checkingUpdate = true
-                            updateStatus = "업데이트 확인 중…"
-                            val result = withContext(Dispatchers.IO) {
-                                UpdateChecker.check(BuildConfig.VERSION_CODE)
-                            }
-                            when (result) {
-                                is UpdateCheckResult.UpToDate -> {
-                                    checkingUpdate = false
-                                    updateStatus = null
-                                    Toast.makeText(context, "최신 버전입니다.", Toast.LENGTH_SHORT).show()
-                                }
-                                is UpdateCheckResult.Failed -> {
-                                    checkingUpdate = false
-                                    updateStatus = null
-                                    Toast.makeText(
-                                        context,
-                                        "확인 실패: ${result.message}",
-                                        Toast.LENGTH_LONG,
-                                    ).show()
-                                }
-                                is UpdateCheckResult.Available -> {
-                                    val info = result.info
-                                    updateStatus =
-                                        "새 버전 ${info.tagName.ifBlank { info.versionCode.toString() }} 다운로드 중…"
-                                    val storeRef = GiantsRepository.get(context).store
-                                    val install = withContext(Dispatchers.IO) {
-                                        UpdateChecker.downloadAndInstall(context, info, storeRef) { downloaded, total ->
-                                            if (total > 0L) {
-                                                val pct = ((downloaded * 100) / total).toInt()
-                                                updateStatus = "업데이트 다운로드 중… $pct%"
-                                            }
-                                        }
-                                    }
-                                    checkingUpdate = false
-                                    when (install) {
-                                        is InstallResult.Launched ->
-                                            updateStatus = "설치 화면으로 이동합니다…"
-                                        is InstallResult.NeedsPermission -> {
-                                            updateStatus = null
-                                            Toast.makeText(
-                                                context,
-                                                "설치 권한을 허용하면 자동으로 설치가 진행됩니다.",
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
-                                        is InstallResult.DownloadFailed -> {
-                                            updateStatus = null
-                                            Toast.makeText(
-                                                context,
-                                                install.message,
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    },
-                    enabled = !checkingUpdate,
+                    onClick = { onCheckUpdate?.invoke() },
+                    enabled = !checkingUpdate && onCheckUpdate != null,
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -1028,16 +1062,6 @@ fun SettingsScreen(
         Spacer(Modifier.height(20.dp))
     }
 
-    updateStatus?.let { status ->
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text("업데이트") },
-            text = { Text(status) },
-            confirmButton = {
-                Text("잠시만요…", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            },
-        )
-    }
 }
 
 private fun openSamsungSleepSettings(context: android.content.Context) {
@@ -1077,18 +1101,26 @@ private fun AppSwitch(checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun ModeChip(label: String, selected: Boolean, onClick: () -> Unit) {
+private fun ModeChip(
+    label: String,
+    selected: Boolean?,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val shape = RoundedCornerShape(10.dp)
     Text(
         label,
-        modifier = Modifier
+        modifier = modifier
             .clip(shape)
-            .background(if (selected) LotteRed.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant)
-            .border(1.dp, if (selected) LotteRed else MaterialTheme.colorScheme.outline, shape)
-            .clickable(onClick = onClick)
+            .background(if (selected == true) LotteRed.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, if (selected == true) LotteRed else MaterialTheme.colorScheme.outline, shape)
+            .then(
+                if (selected == null) Modifier.clickable(role = Role.Button, onClick = onClick)
+                else Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            )
             .padding(horizontal = 12.dp, vertical = 10.dp),
-        color = if (selected) LotteRed else MaterialTheme.colorScheme.onSurface,
-        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+        color = if (selected == true) LotteRed else MaterialTheme.colorScheme.onSurface,
+        fontWeight = if (selected == true) FontWeight.Bold else FontWeight.Medium,
         fontSize = 13.sp,
     )
 }

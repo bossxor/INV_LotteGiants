@@ -83,8 +83,21 @@ private const val RELAY_TAG = "GiantsRepo"
 
 internal data class RutaHighlightClip(val text: String, val url: String)
 
-internal fun LotteGameInfo.fillSuspendFromRelay(): LotteGameInfo =
-    withSuspendFilled(recentTexts.joinToString(" ") { it.text })
+private val RESUMED_PLAY = Regex("""(?:재개|속개)\s*(?:되었|됐|하였|했)""")
+private val NUMBERED_PITCH = Regex("""^\s*\d+\s*구\s*[:·-]?\s*(?:스트라이크|헛스윙|파울|타격|볼)""")
+
+internal fun LotteGameInfo.fillSuspendFromRelay(): LotteGameInfo {
+    // Relay history contains announcements from previous stoppages, even after another pitch.
+    // Sequence numbers, not list order, identify the current interruption.
+    val resumedAt = recentTexts.asSequence().filter {
+        RESUMED_PLAY.containsMatchIn(it.text) || NUMBERED_PITCH.containsMatchIn(it.text)
+    }.maxOfOrNull { it.seqno }
+    val currentDelay = recentTexts.asSequence()
+        .filter { (resumedAt == null || it.seqno > resumedAt) && isDelayText(it.text) }
+        .sortedByDescending { it.seqno }
+        .joinToString(" ") { it.text }
+    return withSuspendFilled(currentDelay)
+}
 
 internal fun extractRutaHighlight(obj: JsonObject): RutaHighlightClip {
     val data = obj["data"] as? JsonObject ?: obj
@@ -183,9 +196,11 @@ internal fun mergeRelayUnsafe(base: LotteGameInfo, relay: TextRelayData): LotteG
     }
 
     fun bestSeasonAvg(b: LineupBatterDto, peers: List<LineupBatterDto> = emptyList()): Double? {
-        b.seasonHra?.takeIf { it > 0.0 }?.let { return it }
-        peers.firstOrNull { it.pcode == b.pcode }?.seasonHra?.takeIf { it > 0.0 }?.let { return it }
-        return peers.mapNotNull { it.seasonHra }.firstOrNull { it > 0.0 }
+        b.seasonHra?.takeIf { it in 0.0..1.0 }?.let { return it }
+        if (b.pcode.isBlank()) return null
+        return peers.firstNotNullOfOrNull { peer ->
+            peer.seasonHra?.takeIf { peer.pcode == b.pcode && it in 0.0..1.0 }
+        }
     }
 
     fun mapBatter(order: Int, b: LineupBatterDto, peers: List<LineupBatterDto> = emptyList()) = LineupSlot(
@@ -237,15 +252,16 @@ internal fun mergeRelayUnsafe(base: LotteGameInfo, relay: TextRelayData): LotteG
         }
 
     fun extractPitchLocations(): List<com.bossxor.lottegiants.domain.PitchLocation> {
+        val pitchNumber = Regex("""^\s*(\d+)\s*구""")
         return relay.textRelays.flatMap { tr ->
-            val stuffByCount = tr.textOptions
-                .mapNotNull { opt ->
-                    val stuff = opt.stuff?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                    // textOptions는 시간순; ballcount 매칭이 어려워 순서 보조로 stuff만 보관
-                    stuff
-                }
-            tr.ptsOptions.mapIndexed { idx, pts ->
-                val x = pts.crossPlateX?.toFloat() ?: return@mapIndexed null
+            // Match explicitly numbered events. An absent pitch type is unknown, not a shift.
+            val stuffByCount = tr.textOptions.sortedBy { it.seqno }.mapNotNull { option ->
+                val number = pitchNumber.find(option.text)?.groupValues?.get(1)?.toIntOrNull()
+                val stuff = option.stuff?.takeIf { it.isNotBlank() }
+                if (number != null && number > 0 && stuff != null) number to stuff else null
+            }.toMap()
+            tr.ptsOptions.mapNotNull { pts ->
+                val x = pts.crossPlateX?.toFloat() ?: return@mapNotNull null
                 val yRaw = pts.crossPlateY
                 val yFromPhysics = estimatePlateHeightFt(pts)
                 // 네이버 일부 경기는 crossPlateY가 고정값(0.7083)으로 깨져 있음 → 궤적 추정값 사용
@@ -253,11 +269,10 @@ internal fun mergeRelayUnsafe(base: LotteGameInfo, relay: TextRelayData): LotteG
                 val y = when {
                     !yBroken -> yRaw!!.toFloat()
                     yFromPhysics != null -> yFromPhysics
-                    else -> return@mapIndexed null
+                    else -> return@mapNotNull null
                 }
                 val speedKmh = pts.vy0?.let { kotlin.math.abs(it) * 1.09728 }?.toInt() ?: 0
-                val pitchType = stuffByCount.getOrNull(idx)
-                    ?: stuffByCount.lastOrNull().orEmpty()
+                val pitchType = stuffByCount[pts.ballcount].orEmpty()
                 com.bossxor.lottegiants.domain.PitchLocation(
                     x = x,
                     y = y,
@@ -268,7 +283,7 @@ internal fun mergeRelayUnsafe(base: LotteGameInfo, relay: TextRelayData): LotteG
                     topSz = (pts.topSz ?: 3.5).toFloat(),
                     bottomSz = (pts.bottomSz ?: 1.5).toFloat(),
                 )
-            }.filterNotNull()
+            }
         }
     }
 
@@ -293,8 +308,14 @@ internal fun mergeRelayUnsafe(base: LotteGameInfo, relay: TextRelayData): LotteG
     val relayState = relay.currentGameState
     // textOptions는 과거 사건의 상태다. 현재 타석/카운트/점수 정정을 덮지 않는다.
     val state = relayState ?: latestTextState
-    val isTop = relay.homeOrAway != "1"
-    val isLotteBatting = if (isHome) !isTop else isTop
+    val relayHalf = when (relay.homeOrAway) {
+        "1" -> false
+        "0", "2" -> true
+        else -> null
+    }
+    val hasRelayHalf = relay.inn > 0 && relayHalf != null
+    val isTop = if (hasRelayHalf) relayHalf == true else base.isTopInning
+    val isLotteBatting = if (hasRelayHalf) (if (isHome) !isTop else isTop) else base.isLotteBatting
 
     val battingLineupDto = if (isTop) {
         if (isHome) oppLineupDto else lotteLineupDto
@@ -308,9 +329,21 @@ internal fun mergeRelayUnsafe(base: LotteGameInfo, relay: TextRelayData): LotteG
     val nextBatter = nextOrder?.let { battingOrder[it] }
 
     val inningScores = relay.inningScore
-    fun Map<String, String>.ordered(): List<String> =
-        entries.mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to v } }
-            .sortedBy { it.first }.map { it.second }
+    // The scoreboard labels column i as inning i+1. Never compact sparse relay keys.
+    // Some score arrays start at zero; both teams in the same feed use the same origin.
+    val firstKey = if (inningScores?.let { "0" in it.home || "0" in it.away } == true) 0 else 1
+    fun mergeInnings(row: Map<String, String>?, official: List<String>): List<String> {
+        if (row.isNullOrEmpty()) return official
+        // This is an input-size guard, not a cap on the league's regulation innings.
+        val validKeys = firstKey until firstKey + 64
+        val cells = row.mapNotNull { (key, value) ->
+            val number = key.toIntOrNull()
+            if (number == null || number !in validKeys || value.isBlank()) null
+            else (number - firstKey) to value
+        }.toMap()
+        val last = cells.keys.maxOrNull() ?: return official
+        return List(maxOf(official.size, last + 1)) { i -> cells[i] ?: official.getOrNull(i) ?: "-" }
+    }
 
     val texts = relay.textRelays
         .flatMap { tr ->
@@ -364,11 +397,12 @@ internal fun mergeRelayUnsafe(base: LotteGameInfo, relay: TextRelayData): LotteG
     val pitcherCode = state?.pitcher.orEmpty()
     // 종료·취소 후에도 중계 JSON에 마지막 주자/카운트가 남아 다이아몬드가 켜진 채로 보인다.
     val liveSituation = base.status == GameStatus.LIVE
+    val scoringState = state.takeUnless { base.status == GameStatus.ENDED }
     return base.copy(
-        lotteScore = state?.run { if (isHome) homeScore else awayScore }?.toIntOrNull() ?: base.lotteScore,
-        opponentScore = state?.run { if (isHome) awayScore else homeScore }?.toIntOrNull() ?: base.opponentScore,
-        inning = if (relay.inn > 0) relay.inn else base.inning,
-        isTopInning = if (relay.inn > 0) isTop else base.isTopInning,
+        lotteScore = scoringState?.run { if (isHome) homeScore else awayScore }?.toIntOrNull() ?: base.lotteScore,
+        opponentScore = scoringState?.run { if (isHome) awayScore else homeScore }?.toIntOrNull() ?: base.opponentScore,
+        inning = if (hasRelayHalf) relay.inn else base.inning,
+        isTopInning = isTop,
         // relay가 볼카운트를 못 주면 KBO 공식 값을 유지한다 (0으로 덮지 않는다)
         strike = if (liveSituation) state?.strike?.toIntOrNull() ?: base.strike else 0,
         ball = if (liveSituation) state?.ball?.toIntOrNull() ?: base.ball else 0,
@@ -424,21 +458,19 @@ internal fun mergeRelayUnsafe(base: LotteGameInfo, relay: TextRelayData): LotteG
         currentBatterCode = batterCode,
         currentBatterOrder = currentBatter?.batOrder ?: 0,
         nextBatterName = nextBatter?.name.orEmpty(),
-        isLotteBatting = if (relay.inn > 0) isLotteBatting else base.isLotteBatting,
+        isLotteBatting = isLotteBatting,
         lotteStartingPitcher = lotteLineupDto?.pitcher?.minByOrNull { it.seqno }?.name
             ?: base.lotteStartingPitcher,
         opponentStartingPitcher = oppLineupDto?.pitcher?.minByOrNull { it.seqno }?.name
             ?: base.opponentStartingPitcher,
-        lotteLineup = lotteLineup,
-        opponentLineup = opponentLineup,
-        lotteBenchBatters = lotteBenchBatters,
-        opponentBenchBatters = opponentBenchBatters,
-        lottePitchers = lottePitchers,
-        opponentPitchers = opponentPitchers,
-        lotteInningScores = (if (isHome) inningScores?.home else inningScores?.away)
-            ?.ordered().orEmpty().ifEmpty { base.lotteInningScores },
-        opponentInningScores = (if (isHome) inningScores?.away else inningScores?.home)
-            ?.ordered().orEmpty().ifEmpty { base.opponentInningScores },
+        lotteLineup = lotteLineup.ifEmpty { base.lotteLineup },
+        opponentLineup = opponentLineup.ifEmpty { base.opponentLineup },
+        lotteBenchBatters = lotteBenchBatters.ifEmpty { base.lotteBenchBatters },
+        opponentBenchBatters = opponentBenchBatters.ifEmpty { base.opponentBenchBatters },
+        lottePitchers = lottePitchers.ifEmpty { base.lottePitchers },
+        opponentPitchers = opponentPitchers.ifEmpty { base.opponentPitchers },
+        lotteInningScores = mergeInnings(if (isHome) inningScores?.home else inningScores?.away, base.lotteInningScores),
+        opponentInningScores = mergeInnings(if (isHome) inningScores?.away else inningScores?.home, base.opponentInningScores),
         lotteHits = state?.run { if (isHome) homeHit else awayHit }?.toIntOrNull() ?: base.lotteHits,
         opponentHits = state?.run { if (isHome) awayHit else homeHit }?.toIntOrNull() ?: base.opponentHits,
         lotteErrors = state?.run { if (isHome) homeError else awayError }?.toIntOrNull() ?: base.lotteErrors,

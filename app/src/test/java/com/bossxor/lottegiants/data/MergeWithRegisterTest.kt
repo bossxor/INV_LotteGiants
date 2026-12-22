@@ -15,9 +15,16 @@ class MergeWithRegisterTest {
         assertEquals(listOf("1", "2", "3"), merged.map { it.playerCode })
     }
 
-    @Test fun fillsBlankBackNumberFromRegister() {
-        val merged = KboPlayerSearchParser.mergeWithRegister(listOf(p("최항", "", "3")), listOf(p("최항", "14")))
-        assertEquals("14", merged.single().backNumber)
+    @Test fun uniqueSameNameWithoutIDNeverFillsBlankBackNumber() {
+        val searchedPlayer = p("가상 동명이인", "", "3").copy(position = "외야수")
+        val unrelatedRegisteredPlayer = p("가상 동명이인", "27").copy(position = "투수")
+        val merged = KboPlayerSearchParser.mergeWithRegister(listOf(searchedPlayer), listOf(unrelatedRegisteredPlayer))
+        assertEquals(searchedPlayer, merged.single())
+    }
+
+    @Test fun identicalOfficialIDsMayFillMissingNumberWithoutRemovingLeadingZero() {
+        val merged = KboPlayerSearchParser.mergeWithRegister(listOf(p("가상선수", "", "3")), listOf(p("가상선수", "00", "3")))
+        assertEquals("00", merged.single().backNumber)
     }
 
     @Test fun sameNameIsNotGuessed() {

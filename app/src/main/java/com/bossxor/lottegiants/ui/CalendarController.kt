@@ -1,6 +1,7 @@
 package com.bossxor.lottegiants.ui
 
 import com.bossxor.lottegiants.data.GiantsRepository
+import com.bossxor.lottegiants.data.ScheduleCoverage
 import com.bossxor.lottegiants.domain.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -8,28 +9,57 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import java.time.LocalDate
 import java.time.YearMonth
 
-internal class CalendarController(private val scope: CoroutineScope, private val repo: GiantsRepository,
-    private val team: () -> String, private val onError: (String) -> Unit) {
+internal data class MonthScheduleState(
+    val month: YearMonth,
+    val games: List<MiniGame> = emptyList(),
+    val phase: GameLoadPhase = GameLoadPhase.LOADING,
+    val unverifiedDays: Int = 0,
+)
+
+internal class CalendarController(
+    scope: CoroutineScope,
+    private val fetchDay: suspend (LocalDate, Boolean) -> List<MiniGame>,
+    private val fetchMonth: suspend (YearMonth) -> ScheduleCoverage,
+    private val team: () -> String,
+) {
+    constructor(scope: CoroutineScope, repo: GiantsRepository, team: () -> String) :
+        this(scope, repo::fetchGamesForDate, repo::fetchGamesForMonth, team)
     val dayGames = MutableStateFlow<List<MiniGame>>(emptyList())
     val loading = MutableStateFlow(false)
-    val monthGames = MutableStateFlow<List<MiniGame>>(emptyList())
+    val daySchedule = MutableStateFlow(DayScheduleStatus())
     val month = MutableStateFlow(YearMonth.from(kboToday()))
+    val monthSchedule = MutableStateFlow(MonthScheduleState(month.value))
     private val days = LatestRequest(scope)
     private val months = LatestRequest(scope)
     private var gamesDate: LocalDate? = null
     fun loadDay(date: LocalDate, fresh: Boolean = false) = days.launch {
         if (gamesDate != date) dayGames.value = emptyList()
         gamesDate = date
+        daySchedule.value = DayScheduleStatus(date, GameLoadPhase.LOADING)
         loading.value = true
         try {
-            result { repo.fetchGamesForDate(date, fresh) }
-                .onSuccess { dayGames.value = MainViewModel.sortMyTeamFirst(it, team()) }
-                .onFailure { if (fresh || dayGames.value.isEmpty()) onError(it.message ?: "경기 일정을 불러오지 못했습니다.") }
+            result { fetchDay(date, fresh) }
+                .onSuccess {
+                    dayGames.value = MainViewModel.sortMyTeamFirst(it, team())
+                    daySchedule.value = DayScheduleStatus(date, GameLoadPhase.READY)
+                }
+                .onFailure {
+                    daySchedule.value = DayScheduleStatus(date, GameLoadPhase.FAILED)
+                }
         } finally { if (isCurrent) loading.value = false }
     }
     fun loadMonth(value: YearMonth) = months.launch {
-        if (month.value != value) monthGames.value = emptyList()
+        val previous = monthSchedule.value.takeIf { it.month == value } ?: MonthScheduleState(value)
+        monthSchedule.value = previous.copy(phase = GameLoadPhase.LOADING)
         month.value = value
-        result { repo.fetchGamesForMonth(value) }.onSuccess { monthGames.value = it }
+        result { fetchMonth(value) }
+            .onSuccess { coverage ->
+                val unverifiedKeys = coverage.unverifiedDates.mapTo(hashSetOf()) { it.toString() }
+                val retainedGames = previous.games.filter { it.gameDate in unverifiedKeys }
+                val games = (coverage.games + retainedGames).distinctBy { it.gameId }
+                monthSchedule.value = MonthScheduleState(value, games, GameLoadPhase.READY,
+                    coverage.unverifiedDates.size)
+            }
+            .onFailure { monthSchedule.value = previous.copy(phase = GameLoadPhase.FAILED) }
     }
 }

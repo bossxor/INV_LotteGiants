@@ -1,6 +1,9 @@
 package com.bossxor.lottegiants.live
 
 import android.app.Service
+import android.app.NotificationManager
+import android.os.Build
+import androidx.core.app.NotificationManagerCompat
 import android.content.Context
 import android.content.Intent
 import android.os.IBinder
@@ -289,6 +292,8 @@ class LiveScoreService : Service() {
         super.onDestroy()
     }
 
+    enum class ReshowResult { DISPLAYED, DISABLED, NO_GAME, FAILED }
+
     companion object {
         private const val TAG = "LiveScoreService"
         private const val EXTRA_FORCE_SHOW = "force_show"
@@ -317,14 +322,14 @@ class LiveScoreService : Service() {
                     false
                 }
                 if (!isLive) {
-                    runCatching { NotificationHelper.refreshLiveNotificationIfNeeded(app) }
+                    runCatching { NotificationHelper.refreshLiveNotificationIfNeeded(app, allowServiceStart = false) }
                     return@launch
                 }
                 runCatching { app.startForegroundService(i) }
                     .onFailure { t ->
                         Log.e(TAG, "startForegroundService failed", t)
                         CrashGuard.recordCrash(app, t)
-                        runCatching { NotificationHelper.refreshLiveNotificationIfNeeded(app) }
+                        runCatching { NotificationHelper.refreshLiveNotificationIfNeeded(app, allowServiceStart = false) }
                     }
             }
         }
@@ -337,25 +342,47 @@ class LiveScoreService : Service() {
             start(context)
         }
 
-        /** `다시 표시`: lead 창 밖 경기 전에도 알림을 고정. LIVE가 아니면 FGS를 켜지 않는다. */
-        suspend fun reshow(context: Context): Boolean {
+        /** Only pin a score once posting is allowed and the target game is known. */
+        suspend fun reshow(context: Context): ReshowResult {
             val app = context.applicationContext
             val repo = GiantsRepository.get(app)
-            repo.store.setLiveScoreEnabled(true)
-            repo.store.setLiveNotificationPinned(true)
-            repo.store.clearDismissedFinishedLiveGameId()
-            NotificationHelper.createChannels(app)
-            val snap = runCatching { repo.refreshSnapshot(force = true) }.getOrNull()
-                ?: repo.store.loadSnapshot()
-            val lead = repo.store.liveLeadMinutes()
-            val game = NotificationHelper.liveNotificationGame(
-                snap,
-                allowUpcoming = true,
-                leadMinutes = lead,
-                ignoreLeadWindow = true,
-            ) ?: return false
-            NotificationHelper.refreshLiveNotificationIfNeeded(app)
-            return true
+            suspend fun allowed() = repo.store.isAlertsMasterEnabled() &&
+                repo.store.isLiveScoreEnabled() && NotificationManagerCompat.from(app).areNotificationsEnabled()
+            return try {
+                if (!allowed()) return ReshowResult.DISABLED
+                val snap = try {
+                    repo.refreshSnapshot(force = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    repo.store.loadSnapshot()
+                }
+                val game = NotificationHelper.liveNotificationGame(snap, ignoreLeadWindow = true)
+                    ?: return ReshowResult.NO_GAME
+                val mode = repo.store.liveDisplayMode()
+                NotificationHelper.createChannels(app)
+                NotificationHelper.warmLiveLogos(app, game)
+                val notification = NotificationHelper.buildLiveNotification(
+                    app, game, mode, snap?.winProbSeries.orEmpty(), snap?.nextLotteGame,
+                )
+                if (!allowed()) return ReshowResult.DISABLED
+                val manager = app.getSystemService(NotificationManager::class.java)
+                if (Build.VERSION.SDK_INT >= 26 &&
+                    manager.getNotificationChannel(notification.channelId)?.importance == NotificationManager.IMPORTANCE_NONE
+                ) return ReshowResult.DISABLED
+                NotificationHelper.notifyLive(
+                    app, notification, NotificationHelper.liveNotificationKey(app, game, mode, snap?.nextLotteGame), force = true,
+                )
+                repo.store.setLiveNotificationPinned(true)
+                repo.store.clearDismissedFinishedLiveGameId()
+                if (game.status == GameStatus.LIVE) start(app)
+                ReshowResult.DISPLAYED
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                ReshowResult.FAILED
+            }
         }
+
     }
 }

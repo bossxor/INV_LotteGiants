@@ -243,6 +243,7 @@ data class StadiumWeather(
     val precipProbability: Int? = null,
     val summary: String,
     val updatedAt: String = "",
+    val fetchedAtMillis: Long = 0L,
 )
 
 @Serializable
@@ -259,22 +260,22 @@ data class PlayerDetail(
     val heightCm: String = "",
     val weightKg: String = "",
     val seasonAvg: String = "",
-    val seasonGames: Int = 0,
-    val seasonHits: Int = 0,
-    val seasonAb: Int = 0,
-    val seasonHr: Int = 0,
-    val seasonRbi: Int = 0,
+    val seasonGames: Int? = null,
+    val seasonHits: Int? = null,
+    val seasonAb: Int? = null,
+    val seasonHr: Int? = null,
+    val seasonRbi: Int? = null,
     val seasonObp: String = "",
     val seasonOps: String = "",
     val seasonSlg: String = "",
-    val seasonSb: Int = 0,
+    val seasonSb: Int? = null,
     val pitcherEra: String = "",
-    val pitcherWins: Int = 0,
-    val pitcherLosses: Int = 0,
-    val pitcherSo: Int = 0,
+    val pitcherWins: Int? = null,
+    val pitcherLosses: Int? = null,
+    val pitcherSo: Int? = null,
     val pitcherInn: String = "",
-    val pitcherSaves: Int = 0,
-    val pitcherHolds: Int = 0,
+    val pitcherSaves: Int? = null,
+    val pitcherHolds: Int? = null,
     val pitcherWhip: String = "",
     val isPitcher: Boolean = false,
     val todayLine: String = "",
@@ -699,6 +700,11 @@ data class LotteTeamCard(
     val weeklyBattingRank: Int? = null,
     val weeklyPitchingRank: Int? = null,
 )
+
+fun LotteTeamCard.hasSeasonTrend(): Boolean =
+    currentRank > 0 || rankHistory.isNotEmpty() || streak.isNotBlank() ||
+        weeklyBatting.isNotEmpty() || weeklyPitching.isNotEmpty() ||
+        weeklyBattingRank != null || weeklyPitchingRank != null
 
 @Serializable
 data class RosterMove(
@@ -1241,6 +1247,12 @@ val LotteGameInfo.suspendLabel: String
     )
 
 fun LotteGameInfo.withSuspendFilled(extraText: String = ""): LotteGameInfo {
+    // Historical relay lines can mention a delay long after the game ended.
+    // Only a current delay label may correct a source that reports a suspended game as cancelled.
+    if (status == GameStatus.ENDED ||
+        (status == GameStatus.CANCELED && !isDelayText(statusText) && !isDelayText(cancelReason))) {
+        return if (isSuspended || resumeTime.isNotBlank()) copy(isSuspended = false, resumeTime = "") else this
+    }
     val blob = listOf(statusText, cancelReason, extraText).filter { it.isNotBlank() }.joinToString(" ")
     val delay = isSuspended || isDelayText(blob)
     if (!delay) return this

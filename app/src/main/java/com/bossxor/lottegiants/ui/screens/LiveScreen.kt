@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +40,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,17 +48,21 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +72,7 @@ import com.bossxor.lottegiants.domain.GameStatus
 import com.bossxor.lottegiants.domain.LOTTE_TEAM_CODE
 import com.bossxor.lottegiants.domain.LineupSlot
 import com.bossxor.lottegiants.domain.LiveSnapshot
+import com.bossxor.lottegiants.domain.relayPitchLocations
 import com.bossxor.lottegiants.domain.LotteGameInfo
 import com.bossxor.lottegiants.domain.toZone
 import com.bossxor.lottegiants.domain.belongsToKboToday
@@ -95,6 +103,10 @@ import com.bossxor.lottegiants.domain.RelayKind
 import com.bossxor.lottegiants.domain.classifyRelay
 import com.bossxor.lottegiants.domain.detailTabIndex
 import com.bossxor.lottegiants.domain.groupRelayByOut
+import com.bossxor.lottegiants.domain.displayTeamWinProbability
+import com.bossxor.lottegiants.domain.millisecondsToNextCountdownTick
+import com.bossxor.lottegiants.domain.relayRecordHalves
+import com.bossxor.lottegiants.domain.scoringRelayPlays
 import com.bossxor.lottegiants.domain.outCountLabel
 import com.bossxor.lottegiants.ui.components.DiamondView
 import com.bossxor.lottegiants.ui.components.HotColdZoneChart
@@ -107,11 +119,12 @@ import com.bossxor.lottegiants.ui.heroGradient
 import com.bossxor.lottegiants.ui.heroLeadScoreColor
 import com.bossxor.lottegiants.ui.heroOnColor
 import com.bossxor.lottegiants.ui.isAppDark
+import com.bossxor.lottegiants.ui.pendingDetailFocusMatches
 
 private val DETAIL_TABS = listOf("프리뷰", "라인업", "요약", "중계", "기록")
 
 /** 상단에 고정되는 탭 줄 높이 (스티키 헤더). */
-private val DETAIL_TAB_ROW_HEIGHT = 44.dp
+private val DETAIL_TAB_ROW_HEIGHT = 48.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -136,13 +149,18 @@ fun LiveScreen(
     onSelectLiveGame: (String) -> Unit = {},
     viewingGame: LotteGameInfo? = null,
     viewingLoading: Boolean = false,
+    viewingFailedGameId: String? = null,
     onOpenGame: (String) -> Unit = {},
     onBackToLotte: () -> Unit = {},
     onNeedFullRelay: (String) -> Unit = {},
+    incompleteRelayGame: String? = null,
     initialDetailTab: String? = null,
     focusNonce: Int = 0,
+    detailFocusGameId: String? = null,
+    onDetailFocusConsumed: (Int) -> Unit = {},
 ) {
-    var selectedTab by rememberSaveable { mutableIntStateOf(detailTabIndex(initialDetailTab)) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var appliedFocusNonce by rememberSaveable { mutableIntStateOf(Int.MIN_VALUE) }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     // 탭 내용이 짧아도 한 화면을 채우게 해서, 어떤 탭에서든 스크롤로 히어로를 접을 수 있게 한다.
@@ -174,11 +192,12 @@ fun LiveScreen(
     val showOffDayHero = offDay &&
         (snapshot?.lastLotteGame != null || snapshot?.nextLotteGame != null)
     val showHero = viewingOther || lotteNow != null
-    val showSpinner = (loading && snapshot == null && viewingGame == null) ||
-        (viewingLoading && viewingGame == null)
+    val showSpinner = viewingFailedGameId == null && (
+        (loading && snapshot == null && viewingGame == null) || (viewingLoading && viewingGame == null)
+    )
 
-    LaunchedEffect(selectedTab, game?.gameId) {
-        if (selectedTab == 3) {
+    LaunchedEffect(selectedTab, game?.gameId, showSpinner, viewingFailedGameId) {
+        if (selectedTab == 3 && !showSpinner && viewingFailedGameId == null) {
             val id = game?.gameId.orEmpty()
             if (id.isNotBlank()) onNeedFullRelay(id)
         }
@@ -186,27 +205,56 @@ fun LiveScreen(
 
     LaunchedEffect(snapshot?.lotteGame?.gameId, snapshot?.lotteGame?.gameDate, snapshot?.lotteGame?.status) {
         val stale = snapshot?.lotteGame?.takeUnless { it.belongsToKboToday() }
-        if (stale != null && viewingGame == null) onRefresh()
+        if (stale != null && viewingGame == null && viewingFailedGameId == null) onRefresh()
     }
 
-    LaunchedEffect(initialDetailTab, focusNonce, showSpinner, game?.gameId) {
-        if (focusNonce == 0 && initialDetailTab.isNullOrBlank()) return@LaunchedEffect
-        val idx = detailTabIndex(initialDetailTab)
-        selectedTab = idx
-        if (idx > 0 && !showSpinner && game != null) {
-            listState.animateScrollToItem(2)
+    LaunchedEffect(initialDetailTab, focusNonce, detailFocusGameId, showSpinner, viewingFailedGameId, game?.gameId) {
+        if (appliedFocusNonce == focusNonce || !pendingDetailFocusMatches(
+                initialDetailTab,
+                detailFocusGameId,
+                game?.gameId,
+                game?.gameDate,
+                ready = !showSpinner && viewingFailedGameId == null,
+            )
+        ) return@LaunchedEffect
+        val index = detailTabIndex(initialDetailTab)
+        selectedTab = index
+        appliedFocusNonce = focusNonce
+        onDetailFocusConsumed(focusNonce)
+        if (index > 0) {
+            scope.launch {
+                snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > 2 }
+                if (selectedTab == index) listState.animateScrollToItem(2)
+            }
         }
     }
 
     PullToRefreshBox(
         isRefreshing = isRefreshing,
-        onRefresh = onRefresh,
+        onRefresh = { if (viewingFailedGameId != null) onOpenGame(viewingFailedGameId) else onRefresh() },
         modifier = Modifier.fillMaxSize(),
     ) {
         when {
+            viewingFailedGameId != null -> {
+                Column(
+                    Modifier.fillMaxSize().padding(horizontal = 20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    EmptyRetry(message = "경기 상세를 불러오지 못했습니다.", onRetry = { onOpenGame(viewingFailedGameId) })
+                    TextButton(onClick = onBackToLotte) { Text("뒤로") }
+                }
+            }
             showSpinner -> {
-                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
                     CircularProgressIndicator()
+                    Spacer(Modifier.height(12.dp))
+                    Text(if (viewingLoading) "경기 상세를 불러오는 중" else "경기 정보를 불러오는 중")
+                    if (viewingLoading) TextButton(onClick = onBackToLotte) { Text("뒤로") }
                 }
             }
             game != null -> {
@@ -322,20 +370,23 @@ fun LiveScreen(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp),
+                                    .padding(horizontal = 16.dp)
+                                    .selectableGroup(),
                             ) {
                                 DETAIL_TABS.forEachIndexed { i, label ->
                                     val selected = selectedTab == i
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clickable {
+                                            .heightIn(min = DETAIL_TAB_ROW_HEIGHT)
+                                            .selectable(selected = selected, role = Role.Tab) {
                                                 selectedTab = i
                                                 // 히어로·퀵링크를 밀어 올리고 탭 줄을 상단에 고정
                                                 scope.launch { listState.animateScrollToItem(2) }
                                             }
                                             .padding(top = 6.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Bottom,
                                     ) {
                                         Text(
                                             label,
@@ -343,6 +394,7 @@ fun LiveScreen(
                                             else MaterialTheme.colorScheme.onSurfaceVariant,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             fontSize = 13.sp,
+                                            textAlign = TextAlign.Center,
                                         )
                                         Spacer(Modifier.height(8.dp))
                                         Box(
@@ -390,7 +442,9 @@ fun LiveScreen(
                                     onOpenGame = onOpenGame,
                                     viewingOther = viewingOther,
                                 )
-                                3 -> RelayTab(game, snapshot, onRefresh)
+                                3 -> RelayTab(game, snapshot, onRefresh,
+                                    historyIncomplete = incompleteRelayGame == game.gameId,
+                                    onRetryHistory = { onNeedFullRelay(game.gameId) })
                                 4 -> RecordTab(game, onPlayerClick, onPitcherClick, onRefresh)
                             }
                         }
@@ -1067,6 +1121,7 @@ private fun SummaryTab(
     val clipUrl = if (!viewingOther) snapshot?.mediaHighlightUrl.orEmpty() else ""
     if (clipText.isNotBlank() || clipUrl.isNotBlank()) {
         val uriHandler = androidx.compose.ui.platform.LocalUriHandler.current
+        val clipContext = androidx.compose.ui.platform.LocalContext.current
         SectionCard {
             Column {
                 SectionHeader("하이라이트")
@@ -1080,7 +1135,17 @@ private fun SummaryTab(
                         color = LotteRed,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        modifier = Modifier.clickable { runCatching { uriHandler.openUri(clipUrl) } },
+                        modifier = Modifier.clickable(role = Role.Button) {
+                            try {
+                                uriHandler.openUri(clipUrl)
+                            } catch (_: Exception) {
+                                android.widget.Toast.makeText(
+                                    clipContext,
+                                    "이 영상을 열 수 없습니다. 주소나 연결 앱을 확인해 주세요.",
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
+                            }
+                        }.padding(vertical = 8.dp),
                     )
                 }
             }
@@ -1220,7 +1285,7 @@ private fun SummaryTab(
                 val leadIsFocus = !g.isPostseason || lotteProb >= 0.5
                 val leadName = if (leadIsFocus) g.focusName() else g.opponentName.ifBlank { "상대" }
                 SectionHeader(if (g.isPostseason) "$leadName 승리 확률" else "${g.focusName()} 승리 확률")
-                val last = ((if (leadIsFocus) lotteProb else 1.0 - lotteProb) * 100).toInt()
+                val last = (displayTeamWinProbability(lotteProb, leadIsFocus) * 100).toInt()
                 Text(
                     "$last%",
                     fontWeight = FontWeight.Black,
@@ -1282,7 +1347,7 @@ private fun SummaryTab(
                     Spacer(Modifier.height(8.dp))
                     com.bossxor.lottegiants.ui.components.SparklineChart(
                         values = winSeries.map {
-                            WinProb.clampForDisplay(g, it.homeProb) * 100.0
+                            displayTeamWinProbability(WinProb.clampForDisplay(g, it.homeProb), leadIsFocus) * 100.0
                         },
                         height = 56.dp,
                         yMin = 0.0,
@@ -1341,7 +1406,7 @@ private fun LineupTab(
     onPitcherClick: (com.bossxor.lottegiants.domain.PitcherLine) -> Unit = {},
     onRetry: () -> Unit = {},
 ) {
-    var showLotte by remember { mutableStateOf(true) }
+    var showLotte by rememberSaveable(g.gameId) { mutableStateOf(true) }
     val lineup = if (showLotte) g.lotteLineup else g.opponentLineup
     val bench = if (showLotte) g.lotteBenchBatters else g.opponentBenchBatters
     val pitchers = if (showLotte) g.lottePitchers else g.opponentPitchers
@@ -1513,7 +1578,12 @@ private fun LineupPlayerRow(
             Spacer(Modifier.width(8.dp))
             PlayerAvatar(playerCode = slot.playerCode, name = slot.name, size = 28.dp)
             Spacer(Modifier.width(8.dp))
-            Text(slot.name + if (slot.isSubstitute) " *" else "", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            Column {
+                Text(slot.name + if (slot.isSubstitute) " *" else "", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                if (isAtBat) {
+                    Text("현재 타자", color = MaterialTheme.colorScheme.primary, fontSize = 11.sp)
+                }
+            }
         }
         Text(
             "${slot.position}  ${formatAvg(slot.seasonAvg)}  ${slot.todayHits}/${slot.todayAtBats}",
@@ -1564,7 +1634,8 @@ private fun DhGameSwitcher(
 }
 
 @Composable
-private fun RelayTab(g: LotteGameInfo, snapshot: LiveSnapshot? = null, onRetry: () -> Unit = {}) {
+private fun RelayTab(g: LotteGameInfo, snapshot: LiveSnapshot?, onRetry: () -> Unit,
+    historyIncomplete: Boolean, onRetryHistory: () -> Unit) {
     var filterMode by remember { mutableIntStateOf(0) } // 0 all, 1 scoring
     DetailLoadError(g.detailError, onRetry)
     if (g.status == GameStatus.LIVE) {
@@ -1596,7 +1667,7 @@ private fun RelayTab(g: LotteGameInfo, snapshot: LiveSnapshot? = null, onRetry: 
     SectionCard {
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
             SectionHeader("투구 뷰 · 존 차트")
-            val pitches = g.pitchLocations.ifEmpty { snapshot?.pitchLocations.orEmpty() }
+            val pitches = relayPitchLocations(g, snapshot)
             if (pitches.isEmpty()) {
                 Text(
                     "투구 추적 데이터가 아직 없습니다. (경기 중·종료 후 표시)",
@@ -1613,6 +1684,7 @@ private fun RelayTab(g: LotteGameInfo, snapshot: LiveSnapshot? = null, onRetry: 
     SectionCard {
         Column {
             SectionHeader("문자 중계")
+            if (historyIncomplete) DetailLoadError("일부 이닝의 중계를 불러오지 못했습니다.", onRetryHistory)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LineupTeamChip("전체", selected = filterMode == 0) { filterMode = 0 }
                 LineupTeamChip("득점·홈런", selected = filterMode == 1) { filterMode = 1 }
@@ -1621,20 +1693,21 @@ private fun RelayTab(g: LotteGameInfo, snapshot: LiveSnapshot? = null, onRetry: 
             if (g.recentTexts.isEmpty() && g.inning <= 0) {
                 Text("중계 텍스트가 없습니다.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
-                val innings = remember(g.inning, g.isTopInning, g.status, g.recentTexts.size, g.lotteInningScores.size) {
+                val innings = remember(
+                    g.inning, g.isTopInning, g.status, g.recentTexts,
+                    g.lotteInningScores.size, g.opponentInningScores.size,
+                ) {
                     buildRelayInningKeys(g)
                 }
-                val liveLabel = remember(g.inning, g.isTopInning) {
-                    inningHalfLabel(g.inning, g.isTopInning)
+                val defaultLabel = remember(g.status, g.inning, g.isTopInning, g.recentTexts, innings) {
+                    preferredRelayInning(g, innings)
                 }
-                var selectedLabel by remember { mutableStateOf("") }
-                var pinnedToLive by remember { mutableStateOf(true) }
-                LaunchedEffect(liveLabel, innings) {
-                    if (selectedLabel.isBlank() || pinnedToLive) {
-                        selectedLabel = innings.firstOrNull { it.label == liveLabel }?.label
-                            ?: innings.lastOrNull()?.label.orEmpty()
-                    } else if (innings.none { it.label == selectedLabel }) {
-                        selectedLabel = innings.lastOrNull()?.label.orEmpty()
+                var selectedLabel by remember(g.gameId) { mutableStateOf("") }
+                var followDefault by remember(g.gameId) { mutableStateOf(true) }
+                LaunchedEffect(defaultLabel, innings, g.gameId) {
+                    if (selectedLabel.isBlank() || followDefault || innings.none { it.label == selectedLabel }) {
+                        selectedLabel = defaultLabel
+                        followDefault = true
                     }
                 }
                 LazyRow(
@@ -1647,23 +1720,24 @@ private fun RelayTab(g: LotteGameInfo, snapshot: LiveSnapshot? = null, onRetry: 
                             selected = selectedLabel == key.label,
                         ) {
                             selectedLabel = key.label
-                            pinnedToLive = key.label == liveLabel
+                            followDefault = key.label == defaultLabel
                         }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 val selected = innings.firstOrNull { it.label == selectedLabel }
-                val texts = g.recentTexts
+                val scoring = remember(g.recentTexts) { scoringRelayPlays(g.recentTexts) }
+                val texts = (if (filterMode == 0) g.recentTexts else scoring)
                     .filter { matchesRelayInning(it, selected) }
-                    .filter {
-                        if (filterMode == 0) true
-                        else listOf("홈런", "득점", "타점", "역전", "동점", "끝내기").any { k -> it.text.contains(k) }
-                    }
                     .sortedByDescending { it.seqno }
                 if (texts.isEmpty()) {
                     Text(
-                        if (g.recentTexts.isEmpty()) "중계 텍스트가 없습니다."
-                        else "이 이닝 중계가 없습니다.",
+                        when {
+                            g.recentTexts.isEmpty() -> "중계 텍스트가 없습니다."
+                            filterMode == 1 && g.recentTexts.any { matchesRelayInning(it, selected) } ->
+                                "이 이닝에 득점·홈런이 없습니다."
+                            else -> "이 이닝 중계가 없습니다."
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 13.sp,
                     )
@@ -1673,59 +1747,6 @@ private fun RelayTab(g: LotteGameInfo, snapshot: LiveSnapshot? = null, onRetry: 
             }
         }
     }
-}
-
-private data class RelayInningKey(val inning: Int, val isTop: Boolean, val label: String)
-
-/** 1회초부터 현재(또는 종료) 이닝까지 초·말 칩 목록 */
-private fun buildRelayInningKeys(g: LotteGameInfo): List<RelayInningKey> {
-    val maxFromScores = maxOf(g.lotteInningScores.size, g.opponentInningScores.size)
-    val maxFromTexts = g.recentTexts.maxOfOrNull { it.inning } ?: 0
-    val maxInn = maxOf(g.inning, maxFromScores, maxFromTexts, 1)
-    val keys = mutableListOf<RelayInningKey>()
-    for (inn in 1..maxInn) {
-        keys.add(RelayInningKey(inn, true, "${inn}회초"))
-        val includeBottom = when {
-            inn < g.inning -> true
-            inn > g.inning -> true
-            g.inning <= 0 -> true
-            g.status == GameStatus.ENDED || g.status == GameStatus.CANCELED -> true
-            !g.isTopInning -> true
-            inn < maxInn -> true
-            else -> false
-        }
-        if (includeBottom) keys.add(RelayInningKey(inn, false, "${inn}회말"))
-    }
-    // 텍스트에만 있는 half(초/말 미상 → N회)도 칩에 반영
-    g.recentTexts
-        .filter { it.isTopInning == null }
-        .map { "${it.inning}회" }
-        .distinct()
-        .forEach { label ->
-            if (keys.none { it.label == label }) {
-                val inn = label.removeSuffix("회").toIntOrNull() ?: return@forEach
-                keys.add(RelayInningKey(inn, true, label))
-            }
-        }
-    return keys.sortedWith(compareBy({ it.inning }, { if (it.isTop) 0 else 1 }))
-}
-
-private fun matchesRelayInning(t: com.bossxor.lottegiants.domain.RelayText, selected: RelayInningKey?): Boolean {
-    if (selected == null || t.inning != selected.inning) return false
-    // 「N회」칩(초·말 통합)이거나, 초/말 미상이면 해당 이닝 칩에 모두 표시
-    if (selected.label.endsWith("회") && !selected.label.endsWith("회초") && !selected.label.endsWith("회말")) {
-        return true
-    }
-    return when (t.isTopInning) {
-        null -> true
-        else -> t.isTopInning == selected.isTop
-    }
-}
-
-private fun inningHalfLabel(inning: Int, isTop: Boolean?): String = when (isTop) {
-    true -> "${inning}회초"
-    false -> "${inning}회말"
-    null -> "${inning}회"
 }
 
 @Composable
@@ -1851,7 +1872,7 @@ private fun RecordTab(
     onPitcherClick: (com.bossxor.lottegiants.domain.PitcherLine) -> Unit = {},
     onRetry: () -> Unit = {},
 ) {
-    var showLotte by remember { mutableStateOf(true) }
+    var showLotte by rememberSaveable(g.gameId) { mutableStateOf(true) }
     DetailLoadError(g.detailError, onRetry)
     if (g.status == GameStatus.LIVE || g.status == GameStatus.ENDED) {
         ScoreBoard(
@@ -1958,13 +1979,14 @@ private fun InningAtBatCard(g: LotteGameInfo) {
     SectionCard(padding = 12.dp) {
         Column {
             SectionHeader("이닝별 타석 결과")
-            val byInning = g.recentTexts
-                .groupBy { it.inning }
-                .toSortedMap()
-            byInning.forEach { (inn, texts) ->
-                Text("${inn}회", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = LotteRed)
+            val halves = remember(g.recentTexts) { relayRecordHalves(g.recentTexts) }
+            halves.forEach { half ->
+                Text(
+                    inningHalfLabel(half.inning, half.isTop),
+                    fontWeight = FontWeight.Bold, fontSize = 13.sp, color = LotteRed,
+                )
                 Spacer(Modifier.height(6.dp))
-                GroupedRelayList(texts)
+                GroupedRelayList(half.plays)
                 Spacer(Modifier.height(10.dp))
             }
         }
@@ -1972,8 +1994,8 @@ private fun InningAtBatCard(g: LotteGameInfo) {
 }
 
 private fun formatAvg(avg: Double?): String {
-    if (avg == null || avg <= 0.0) return "—"
-    return String.format("%.3f", avg).removePrefix("0")
+    if (avg == null || avg !in 0.0..1.0) return "—"
+    return String.format(java.util.Locale.ROOT, "%.3f", avg).removePrefix("0")
 }
 
 @Composable
@@ -2185,7 +2207,7 @@ private fun HeroTeam(
 @Composable
 private fun InningPill(text: String, live: Boolean, onHero: Color) {
     val bg = if (live) WinGreen else onHero.copy(alpha = 0.14f)
-    val fg = if (live) Color.White else onHero.copy(alpha = 0.85f)
+    val fg = if (live) Color(0xFF111111) else onHero.copy(alpha = 0.85f)
     Text(
         text,
         modifier = Modifier
@@ -2291,9 +2313,7 @@ private fun OffDayHero(
         }
         next?.takeIf { it.isPostseason }?.let { g ->
             Spacer(Modifier.height(10.dp))
-            val countdown = remember(g.gameDate, g.startTime) {
-                com.bossxor.lottegiants.domain.gameCountdownLabel(g.gameDate, g.startTime)
-            }
+            val countdown = com.bossxor.lottegiants.domain.gameCountdownLabel(g.gameDate, g.startTime, countdownClock())
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -2323,9 +2343,7 @@ private fun OffDayHero(
         }
         next?.takeIf { !it.isPostseason }?.let { g ->
             Spacer(Modifier.height(10.dp))
-            val countdown = remember(g.gameDate, g.startTime) {
-                com.bossxor.lottegiants.domain.gameCountdownLabel(g.gameDate, g.startTime)
-            }
+            val countdown = com.bossxor.lottegiants.domain.gameCountdownLabel(g.gameDate, g.startTime, countdownClock())
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -2483,9 +2501,7 @@ private fun HeroCard(
                 if (!showScore) {
                     Text("VS", fontWeight = FontWeight.Black, fontSize = 20.sp, color = soft)
                     if (g.status == GameStatus.BEFORE) {
-                        val cd = remember(g.gameDate, g.startTime) {
-                            com.bossxor.lottegiants.domain.gameCountdownLabel(g.gameDate, g.startTime)
-                        }
+                        val cd = com.bossxor.lottegiants.domain.gameCountdownLabel(g.gameDate, g.startTime, countdownClock())
                         if (cd.isNotBlank() && cd != g.startTime) {
                             Spacer(Modifier.height(4.dp))
                             Text(cd, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = readableText(LotteGold), maxLines = 1)
@@ -2604,16 +2620,30 @@ private fun RecentResultCard(g: LotteGameInfo) {
 }
 
 @Composable
+private fun countdownClock(): Long {
+    val now by produceState(initialValue = System.currentTimeMillis()) {
+        while (true) {
+            val clock = System.currentTimeMillis()
+            value = clock
+            kotlinx.coroutines.delay(millisecondsToNextCountdownTick(clock))
+        }
+    }
+    return now
+}
+
+@Composable
 private fun NextGameContent(g: LotteGameInfo) {
-    val dDay = remember(g.gameDate) {
+    val now = countdownClock()
+    val today = com.bossxor.lottegiants.domain.kboToday(
+        java.time.Instant.ofEpochMilli(now).atZone(com.bossxor.lottegiants.domain.KBO_ZONE),
+    )
+    val dDay = remember(g.gameDate, today) {
         runCatching {
             val d = java.time.LocalDate.parse(g.gameDate.take(10))
-            java.time.temporal.ChronoUnit.DAYS.between(com.bossxor.lottegiants.domain.kboToday(), d).toInt()
+            java.time.temporal.ChronoUnit.DAYS.between(today, d).toInt()
         }.getOrNull()
     }
-    val countdown = remember(g.gameDate, g.startTime) {
-        com.bossxor.lottegiants.domain.gameCountdownLabel(g.gameDate, g.startTime)
-    }
+    val countdown = com.bossxor.lottegiants.domain.gameCountdownLabel(g.gameDate, g.startTime, now)
     SectionCard {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {

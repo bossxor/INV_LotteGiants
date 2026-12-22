@@ -6,12 +6,12 @@
 
 | | |
 |---|---|
-| **버전** | `2.0.84` (`versionCode` **2084**) |
+| **버전** | `2.0.85` (`versionCode` **2085**) |
 | **패키지** | `com.bossxor.lottegiants` |
 | **원격** | [bossxor/INV_LotteGiants](https://github.com/bossxor/INV_LotteGiants.git) (공개) |
 | **대시보드** | [프로젝트 모음](https://bossxor.github.io/works-dashboard/) |
 | **최신 릴리스** | [`latest` 릴리스](https://github.com/bossxor/INV_LotteGiants/releases/tag/latest) — 실제 설치 가능한 버전은 해당 릴리스의 `update.json`에서 확인 |
-| **검증** | 단위 테스트 261건 통과, Release 빌드, S26 울트라에 2.0.80 ADB 설치(순위표 1.15·1.5·2.0배 화면 확인), 순위 탭·다크 모드·큰 글자 1.5배 폰 화면 확인, 2.0배 순위표 수정 확인, 2.0.75 디자인 변경(라이브 헤더·설정)을 폰 화면으로 확인, 포스트시즌 양 팀 기준 화면(라이브 탭 위쪽·경기 상세·프리뷰·요약 MVP·키플레이어·선발 투수·승리 확률)과 중계·요약·기록 탭을 지난 경기(10/20 KIA 13:1 LG)로 실기 확인 |
+| **검증** | 2.0.85 단위 테스트 414건 통과, Release 빌드 성공. 이전 기록: 단위 테스트 261건 통과, Release 빌드, S26 울트라에 2.0.80 ADB 설치(순위표 1.15·1.5·2.0배 화면 확인), 순위 탭·다크 모드·큰 글자 1.5배 폰 화면 확인, 2.0배 순위표 수정 확인, 2.0.75 디자인 변경(라이브 헤더·설정)을 폰 화면으로 확인, 포스트시즌 양 팀 기준 화면(라이브 탭 위쪽·경기 상세·프리뷰·요약 MVP·키플레이어·선발 투수·승리 확률)과 중계·요약·기록 탭을 지난 경기(10/20 KIA 13:1 LG)로 실기 확인 |
 
 > 집·회사에서 이어서 작업할 때는 **[작업일지.md](작업일지.md)** 를 본다. 최신이 위. 작업이 끝나면 그 파일을 고치고 push.
 
@@ -246,8 +246,8 @@ debug/release **모두 동일 키**로 서명한다. 디버그 키로 깔린 기
 
 | 필드 | 설명 | 현재 |
 |------|------|------|
-| `versionName` | 사용자에게 보이는 버전 | `2.0.84` |
-| `versionCode` | 업데이트 비교용 정수 (2.x는 2000대) | `2084` |
+| `versionName` | 사용자에게 보이는 버전 | `2.0.85` |
+| `versionCode` | 업데이트 비교용 정수 (2.x는 2000대) | `2085` |
 
 기능 배포 시 `versionCode`만 올리고 `versionName`은 유지해도 된다.
 
@@ -286,8 +286,8 @@ gh release download latest --repo bossxor/INV_LotteGiants --pattern LotteGiants.
 
 ```json
 {
-  "versionCode": 2084,
-  "versionName": "2.0.84",
+  "versionCode": 2085,
+  "versionName": "2.0.85",
   "apkFileName": "LotteGiants.apk",
   "notes": "변경 내용"
 }
@@ -299,8 +299,8 @@ gh release download latest --repo bossxor/INV_LotteGiants --pattern LotteGiants.
 
 | 버전 | 내용 |
 |------|------|
+| **2.0.85** | 결함 71건 수정 반영: 달력, 날씨·순위, 알림·위젯, 경기 화면·중계, 선수 명단·등번호, 접근성·설정. 배포 워크플로에 서명·버전 검증 추가 |
 | **2.0.84** | 설정 백업 형식·버전 검사와 복원 전 미리보기, 달력 수동 새로고침의 캐시 우회, 이전 경기·시즌 응답이 현재 화면을 덮지 않게 함, 위젯 새로고침 중복 방지. 공개 저장소 안내 갱신 |
-| **검토 브랜치** | 결함 71건 수정 후보는 `review/lotte-follow-up`에 있고 `main`·`latest`에는 포함되지 않음 |
 | **2.0.83** | 구조 문서를 2.0.82 코드에 맞춤(EGM 리뷰): 알림 마스터·포스트시즌·WorkManager 폴·용어표 |
 | **2.0.82** | 알림 전체 스위치: 종류 설정은 유지하고 이벤트·라이브 바·감시만 멈춤 |
 | **2.0.81** | FAST_POLL 방송 ANR(앱이 계속 중지됨): 폴링을 WorkManager로 분리, 감시 FGS가 있으면 백업 조회 생략 |

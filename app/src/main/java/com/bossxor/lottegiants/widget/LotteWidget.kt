@@ -64,9 +64,9 @@ import com.bossxor.lottegiants.domain.playerPhotoUrl
 import com.bossxor.lottegiants.domain.teamLogoUrl
 import com.bossxor.lottegiants.domain.teamNameToCode
 import com.bossxor.lottegiants.domain.parseKboStartMillis
-import com.bossxor.lottegiants.domain.belongsToKboToday
 import com.bossxor.lottegiants.domain.dhSuffix
 import com.bossxor.lottegiants.domain.gameCountdownLabel
+import com.bossxor.lottegiants.domain.knownStadiumName
 import com.bossxor.lottegiants.domain.widgetFooterLine
 import com.bossxor.lottegiants.live.GameSchedulerWorker
 import kotlinx.coroutines.withTimeoutOrNull
@@ -78,41 +78,6 @@ private val Muted = Color(0xFFAAB4CB)
 private val Green = Color(0xFF2EA35C)
 private val widgetRefreshingKey = booleanPreferencesKey("widget_refreshing")
 private val widgetRefreshInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
-private const val ENDED_HOLD_MS = 4L * 60L * 60L * 1000L
-
-/** 오늘 LIVE/BEFORE 우선. ENDED는 홀드 창만. 홀드 지나면 DH 다음(BEFORE) 선호. */
-private fun pickWidgetGame(
-    snap: LiveSnapshot?,
-    endedHoldId: String = "",
-    endedHoldAt: Long = 0L,
-    now: Long = System.currentTimeMillis(),
-): LotteGameInfo? {
-    fun withinEndedHold(gameId: String): Boolean {
-        if (endedHoldAt <= 0L) return true
-        if (endedHoldId.isNotBlank() && endedHoldId != gameId) return true
-        return now - endedHoldAt < ENDED_HOLD_MS
-    }
-
-    val today = snap?.lotteGame?.takeIf { it.belongsToKboToday() }
-    if (today != null) {
-        when (today.status) {
-            GameStatus.LIVE, GameStatus.BEFORE -> return today
-            GameStatus.ENDED -> if (withinEndedHold(today.gameId)) return today
-            GameStatus.CANCELED -> return today
-        }
-    }
-    val next = snap?.nextLotteGame
-    if (next != null && next.status == GameStatus.BEFORE) return next
-
-    val endedToday = sequenceOf(today, snap?.lastLotteGame)
-        .plus(snap?.recentLotteGames.orEmpty().asSequence())
-        .filterNotNull()
-        .firstOrNull { it.status == GameStatus.ENDED && it.belongsToKboToday() }
-        ?: return null
-    if (withinEndedHold(endedToday.gameId)) return endedToday
-    return null
-}
-
 class LotteWidget : GlanceAppWidget() {
 
     override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
@@ -137,7 +102,7 @@ class LotteWidget : GlanceAppWidget() {
             val showOppLogo = repo.store.widgetShowOppLogo()
             val endedHoldId = repo.store.widgetEndedHoldGameId()
             val endedHoldAt = repo.store.widgetEndedHoldAt()
-            val game = pickWidgetGame(snap, endedHoldId, endedHoldAt) ?: snap?.nextLotteGame
+            val game = pickWidgetGame(snap, endedHoldId, endedHoldAt)
             val myCode = game?.focusTeamCode?.ifBlank { snap?.myTeamCode }.orEmpty()
                 .ifBlank { snap?.myTeamCode.orEmpty() }.ifBlank { LOTTE_TEAM_CODE }
             // 로고 다운로드가 Glance 제한 시간을 넘기면 initialLayout(경기 로딩 중)에 고착된다.
@@ -174,10 +139,7 @@ class LotteWidget : GlanceAppWidget() {
             } else {
                 ImageProvider(R.drawable.ic_notification)
             }
-            val batterCode = game?.let { g ->
-                (g.lotteLineup + g.opponentLineup + g.lotteBenchBatters + g.opponentBenchBatters)
-                    .firstOrNull { it.name == g.currentBatterName }?.playerCode.orEmpty()
-            }.orEmpty()
+            val batterCode = game?.let(::widgetBatterCode).orEmpty()
             val batterPhoto = if (game != null && game.status == GameStatus.LIVE && batterCode.isNotBlank()) {
                 withTimeoutOrNull(8_000L) {
                     WidgetAssets.playerProvider(context, batterCode, playerPhotoUrl(batterCode))
@@ -203,9 +165,9 @@ class LotteWidget : GlanceAppWidget() {
                         batterPhoto,
                         openIntent,
                         opacityPct,
-                        refreshing,
-                        endedHoldId,
-                        endedHoldAt,
+                        showOppLogo = showOppLogo,
+                        refreshing = refreshing,
+                        game = game,
                     )
                 }
             }
@@ -222,7 +184,7 @@ class LotteWidget : GlanceAppWidget() {
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            "탭하여 새로고침",
+                            "탭하여 앱 열기",
                             style = TextStyle(
                                 color = ColorProvider(Color.White, Color.White),
                                 fontSize = 14.sp,
@@ -249,9 +211,9 @@ private fun WidgetRoot(
     batterPhoto: ImageProvider,
     openIntent: Intent,
     opacityPct: Int = 100,
+    showOppLogo: Boolean = true,
     refreshing: Boolean = false,
-    endedHoldId: String = "",
-    endedHoldAt: Long = 0L,
+    game: LotteGameInfo?,
 ) {
     val size = LocalSize.current
     val compact = size.width < 180.dp
@@ -278,33 +240,27 @@ private fun WidgetRoot(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalAlignment = Alignment.Top,
         ) {
-            val game = pickWidgetGame(snap, endedHoldId, endedHoldAt)
-            val highlightActive = !snap?.highlightText.isNullOrBlank() &&
+            val highlightActive = game != null && game.gameId == snap?.lotteGame?.gameId && !snap?.highlightText.isNullOrBlank() &&
                 (snap?.highlightUntilMillis ?: 0L) > System.currentTimeMillis()
             when {
                 game != null && game.status == GameStatus.LIVE -> {
-                    if (compact) CompactLive(game, lotteLogo, oppLogo, snap)
+                    if (compact) CompactLive(game, lotteLogo, oppLogo, snap, showOppLogo)
                     else LiveWide(game, snap, lotteLogo, oppLogo, pitcherPhoto, batterPhoto, highlightActive)
                 }
                 game != null && game.status == GameStatus.ENDED -> {
-                    if (compact) CompactScore(game, "종료${dhSuffix(game.doubleHeaderNo)}", lotteLogo, oppLogo)
+                    if (compact) CompactScore(game, "종료${dhSuffix(game.doubleHeaderNo)}", lotteLogo, oppLogo, showOppLogo)
                     else EndedWide(game, lotteLogo, oppLogo, snap)
                 }
                 game != null && game.status == GameStatus.CANCELED -> {
-                    if (compact) CompactScore(game, game.cancelLabel, lotteLogo, oppLogo)
+                    if (compact) CompactScore(game, game.cancelLabel, lotteLogo, oppLogo, showOppLogo)
                     else CanceledWide(game, lotteLogo, oppLogo)
                 }
                 game != null && game.status == GameStatus.BEFORE -> {
-                    if (compact) CompactBefore(game, lotteLogo, oppLogo, snap)
+                    if (compact) CompactBefore(game, lotteLogo, oppLogo, snap, showOppLogo)
                     else BeforeWide(game, snap, lotteLogo, oppLogo)
                 }
-                snap?.nextLotteGame != null -> {
-                    val next = snap.nextLotteGame!!
-                    if (compact) CompactBefore(next, lotteLogo, oppLogo, snap)
-                    else BeforeWide(next, snap, lotteLogo, oppLogo)
-                }
                 else -> Text(
-                    "경기 없음",
+                    if (snap == null) "경기 정보 미수신" else "표시할 경기 없음",
                     style = TextStyle(color = ColorProvider(Muted, Muted), fontSize = 14.sp),
                 )
             }
@@ -353,6 +309,7 @@ private fun CompactLive(
     lotteLogo: ImageProvider,
     oppLogo: ImageProvider,
     snap: LiveSnapshot?,
+    showOppLogo: Boolean,
 ) {
     val awayLogo = if (g.isHome) oppLogo else lotteLogo
     val homeLogo = if (g.isHome) lotteLogo else oppLogo
@@ -364,6 +321,8 @@ private fun CompactLive(
             awayRank = awayRank(g, snap),
             homeRank = homeRank(g, snap),
             logoSize = 40,
+            awayName = g.opponentName.takeIf { !showOppLogo && g.isHome },
+            homeName = g.opponentName.takeIf { !showOppLogo && !g.isHome },
         )
         Spacer(GlanceModifier.height(8.dp))
         StatusPill(if (g.isSuspended) g.suspendLabel else "LIVE  ${g.inningLabel}${dhSuffix(g.doubleHeaderNo)}", fontSize = 12)
@@ -384,6 +343,7 @@ private fun CompactScore(
     label: String,
     lotteLogo: ImageProvider,
     oppLogo: ImageProvider,
+    showOppLogo: Boolean,
 ) {
     val awayLogo = if (g.isHome) oppLogo else lotteLogo
     val homeLogo = if (g.isHome) lotteLogo else oppLogo
@@ -395,6 +355,8 @@ private fun CompactScore(
             awayRank = if (g.isHome) g.opponentRank else g.lotteRank,
             homeRank = if (g.isHome) g.lotteRank else g.opponentRank,
             logoSize = 40,
+            awayName = g.opponentName.takeIf { !showOppLogo && g.isHome },
+            homeName = g.opponentName.takeIf { !showOppLogo && !g.isHome },
         )
         Spacer(GlanceModifier.height(8.dp))
         StatusPill(label, fontSize = 12)
@@ -414,7 +376,8 @@ private fun CompactBefore(
     g: LotteGameInfo,
     lotteLogo: ImageProvider,
     oppLogo: ImageProvider,
-    snap: LiveSnapshot? = null,
+    snap: LiveSnapshot?,
+    showOppLogo: Boolean,
 ) {
     val white = ColorProvider(Color.White, Color.White)
     val muted = ColorProvider(Muted, Muted)
@@ -468,14 +431,18 @@ private fun CompactBefore(
                 modifier = GlanceModifier.defaultWeight(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Image(awayLogo, contentDescription = null, modifier = GlanceModifier.size(48.dp))
+                if (!showOppLogo && g.isHome) {
+                    Text(g.opponentName, style = TextStyle(color = white, fontSize = 10.sp), maxLines = 1)
+                } else Image(awayLogo, contentDescription = null, modifier = GlanceModifier.size(48.dp))
             }
             Text("VS", style = TextStyle(color = muted, fontSize = 14.sp, fontWeight = FontWeight.Bold))
             Column(
                 modifier = GlanceModifier.defaultWeight(),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Image(homeLogo, contentDescription = null, modifier = GlanceModifier.size(48.dp))
+                if (!showOppLogo && !g.isHome) {
+                    Text(g.opponentName, style = TextStyle(color = white, fontSize = 10.sp), maxLines = 1)
+                } else Image(homeLogo, contentDescription = null, modifier = GlanceModifier.size(48.dp))
             }
         }
         Spacer(GlanceModifier.height(6.dp))
@@ -547,6 +514,8 @@ private fun CompactScoreboard(
     awayRank: Int = 0,
     homeRank: Int = 0,
     logoSize: Int = 32,
+    awayName: String? = null,
+    homeName: String? = null,
 ) {
     val white = ColorProvider(Color.White, Color.White)
     val muted = ColorProvider(Muted, Muted)
@@ -558,7 +527,9 @@ private fun CompactScoreboard(
             modifier = GlanceModifier.defaultWeight(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            LogoWithRank(awayLogo, awayRank, size = logoSize, rankSize = 12, modifier = GlanceModifier)
+            if (awayName != null) {
+                Text(awayName, style = TextStyle(color = white, fontSize = 10.sp), maxLines = 1)
+            } else LogoWithRank(awayLogo, awayRank, size = logoSize, rankSize = 12, modifier = GlanceModifier)
             Spacer(GlanceModifier.height(4.dp))
             Text("$awayScore", style = TextStyle(color = white, fontSize = 24.sp, fontWeight = FontWeight.Bold))
         }
@@ -567,7 +538,9 @@ private fun CompactScoreboard(
             modifier = GlanceModifier.defaultWeight(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            LogoWithRank(homeLogo, homeRank, size = logoSize, rankSize = 12, modifier = GlanceModifier)
+            if (homeName != null) {
+                Text(homeName, style = TextStyle(color = white, fontSize = 10.sp), maxLines = 1)
+            } else LogoWithRank(homeLogo, homeRank, size = logoSize, rankSize = 12, modifier = GlanceModifier)
             Spacer(GlanceModifier.height(4.dp))
             Text("$homeScore", style = TextStyle(color = white, fontSize = 24.sp, fontWeight = FontWeight.Bold))
         }
@@ -820,8 +793,10 @@ private fun BeforeWide(
     if (footer.isNotBlank()) {
         Text(footer, style = TextStyle(color = muted, fontSize = 13.sp), maxLines = 1)
     }
-    if (pregame && snap?.weather != null) {
-        val w = snap.weather!!
+    val weatherVenue = g.stadium.takeIf(String::isNotBlank)?.let { knownStadiumName(it) }
+    val weather = snap?.weather?.takeIf { weatherVenue != null && it.stadium == weatherVenue }
+    if (pregame && weather != null) {
+        val w = weather
         Text(
             "날씨 ${w.summary} ${w.temperatureC.toInt()}°",
             style = TextStyle(color = gold, fontSize = 11.sp),
